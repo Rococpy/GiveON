@@ -167,7 +167,7 @@ test('조건 후보 목록 관리와 소유자의 관리 역할 부여 권한을
   const noPermission=request(HOST,`ui:condition:${eid}:allow_roles`,{values:[ALLOW_ROLE]},'select');await f.handle(noPermission);assert.match(noPermission.replies[0].content,/등록하지 않은/);
   f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE,DENY_ROLE]);
   const allowed=request(MANAGER,`ui:condition:${eid}:deny_roles`,{values:[DENY_ROLE]},'select');await f.handle(allowed);assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);
-  const grant=request(MANAGER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(grant);assert.match(grant.replies[0].content,/소유자만/);
+  const grant=request(MANAGER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(grant);assert.match(grant.replies[0].content,/이 서버의 소유자·Discord 관리자만/);
   const owner=request(OWNER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(owner);assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[ALLOW_ROLE]);
 });
 

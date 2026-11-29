@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,MessageFlags } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo,productNameLabel } from './delivery.js';
@@ -35,7 +35,8 @@ export class DiscordTransport {
     try {
       const guild = await this.client.guilds.fetch(guildId);
       const member = await guild.members.fetch({ user: userId, force: true });
-      return { userId: member.id, roles: [...member.roles.cache.keys()], isBot: member.user.bot };
+      return { userId: member.id, roles: [...member.roles.cache.keys()], isBot: member.user.bot,
+        adminGuildIds:guild.ownerId===member.id||member.permissions?.has(PermissionFlagsBits.Administrator)?[guildId]:[] };
     } catch (error) { if ([10007, 10013].includes(error.code)) return null; throw markDefinite(error); }
   }
   eventEmbed(event,{revealPrivate=false}={}) {

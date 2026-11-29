@@ -26,7 +26,7 @@ export const ALLOW_ROLE = '100000000000011';
 export const DENY_ROLE = '100000000000012';
 export const BLOCK_ROLE = '100000000000013';
 export const actor = (n, roles = []) => ({ userId: `10000000000${String(n).padStart(4, '0')}`, roles, isBot: false });
-export const OWNER = actor(1), HOST = actor(2), MANAGER = actor(3, [MANAGER_ROLE]);
+export const OWNER = {...actor(1),adminGuildIds:[GUILD,OTHER_GUILD]}, HOST = actor(2), MANAGER = actor(3, [MANAGER_ROLE]);
 export const content = (text = '상품 비밀 코드 TEST-COUPON-1234') => ({ text, images: [] });
 
 export function interaction(user,customId,options={},type='button') {

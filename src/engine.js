@@ -20,14 +20,14 @@ export class Engine {
     this.dirty = new Set();
     this.ticking = false;
   }
-  owner(actor) { return this.owners.includes(actor.userId); }
+  serverAdmin(guildId,actor) { return actor?.adminGuildIds?.includes(guildId)===true; }
   noticesEnabled(userId){return this.store.get('SELECT enabled FROM notification_prefs WHERE user_id=?',userId)?.enabled!==0;}
   setNotices(actor,enabled){
     this.guard();if(actor.isBot||!/^\d{15,22}$/.test(actor.userId)||typeof enabled!=='boolean')fail('본인의 알림 설정을 확인해주세요.');
     this.store.run('INSERT INTO notification_prefs(user_id,enabled,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at',actor.userId,Number(enabled),this.now());
   }
   manager(guildId, actor) {
-    return this.owner(actor) || hasRole(actor, list(this.store.guild(guildId).manager_roles));
+    return this.serverAdmin(guildId,actor) || hasRole(actor, list(this.store.guild(guildId).manager_roles));
   }
   requireManager(guildId, actor) {
     if (!this.manager(guildId, actor)) fail('이 작업은 지정된 관리자만 할 수 있어요.');
@@ -120,7 +120,7 @@ export class Engine {
     this.requireManager(guildId, actor);
     const allowed = ['manager_channel', 'event_channel', 'manager_roles', 'condition_roles', 'blocked_roles', 'mention_roles'];
     if (!allowed.includes(key)) fail('지원하지 않는 설정이에요.');
-    if (key === 'manager_roles' && !this.owner(actor)) fail('관리 역할은 봇 소유자만 변경할 수 있어요.');
+    if (key === 'manager_roles' && !this.serverAdmin(guildId,actor)) fail('관리 역할은 이 서버의 소유자·Discord 관리자만 변경할 수 있어요.');
     this.store.guild(guildId);
     if (key.endsWith('_roles')) {
       if (!Array.isArray(value) || value.length > 20 || value.some(role => !/^\d{15,22}$/.test(role) || role === guildId)) {

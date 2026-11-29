@@ -47,7 +47,7 @@ export class SetupFlow {
       }
     } else {
       modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('필요한 역할만 선택하고 제출하세요. 모두 비워둬도 됩니다.\n조건 후보 역할은 신청자가 참여·차단 조건에서 고를 수 있는 목록입니다.'));
-      for(const [key,label] of Object.entries(ROLES))if(key!=='manager_roles'||this.engine.owner(actor)) {
+      for(const [key,label] of Object.entries(ROLES))if(key!=='manager_roles'||this.engine.serverAdmin(gid,actor)) {
         const menu=new RoleSelectMenuBuilder().setCustomId(key).setMinValues(0).setMaxValues(20).setRequired(false);
         if(data[key].length)menu.setDefaultRoles(data[key]);modal.addLabelComponents(new LabelBuilder().setLabel(label).setRoleSelectMenuComponent(menu));
       }
@@ -83,7 +83,7 @@ export class SetupFlow {
   submitRoles(gid,actor,token,fields) {
     const s=this.session(gid,actor,token);check(['roles','review'].includes(s.step),'먼저 채널 설정을 완료해주세요.');
     for(const key of Object.keys(ROLES)) {
-      if(key==='manager_roles'&&!this.engine.owner(actor))continue;
+      if(key==='manager_roles'&&!this.engine.serverAdmin(gid,actor))continue;
       const values=[...(fields.getSelectedRoles(key)?.keys()||[])];
       check(values.length<=20&&values.every(id=>/^\d{15,22}$/.test(id)&&id!==gid),'역할은 @everyone을 제외하고 최대 20개까지 선택해주세요.');s.data[key]=[...new Set(values)];
     }
@@ -118,7 +118,7 @@ export class SetupFlow {
       check(s.baseline===this.configuration(gid),'다른 관리자가 설정을 변경했어요. /gon init을 다시 실행해 최신 설정을 확인해주세요.');
       this.store.tx(()=>{
         for(const key of ['event_channel','manager_channel',...Object.keys(ROLES)]) {
-          if(key==='manager_roles'&&!this.engine.owner(currentActor))continue;
+          if(key==='manager_roles'&&!this.engine.serverAdmin(gid,currentActor))continue;
           this.engine.configure(gid,currentActor,key,s.data[key]);
         }
         this.store.run('UPDATE setup_sessions SET baseline=? WHERE guild_id=? AND user_id=? AND token=?',this.configuration(gid),gid,actor.userId,token);

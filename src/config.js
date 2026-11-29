@@ -8,7 +8,7 @@ export function config(env = process.env) {
   const snowflake = /^\d{15,22}$/;
   if (!env.DISCORD_TOKEN) throw new Error('DISCORD_TOKEN을 설정해주세요.');
   if (!snowflake.test(env.APPLICATION_ID ?? '')) throw new Error('APPLICATION_ID를 확인해주세요.');
-  if (!owners.length || !owners.every(id => snowflake.test(id))) throw new Error('OWNER_IDS를 확인해주세요.');
+  if (!owners.every(id => snowflake.test(id))) throw new Error('OWNER_IDS를 확인해주세요.');
   if (!/^[a-fA-F0-9]{64}$/.test(env.DATA_KEY ?? '')) throw new Error('DATA_KEY에 32바이트 키를 설정해주세요. npm run keygen');
   if (env.DEV_GUILD_ID && !snowflake.test(env.DEV_GUILD_ID)) throw new Error('DEV_GUILD_ID를 확인해주세요.');
   const databaseDriver=(env.DB_DRIVER||'sqlite').toLowerCase();

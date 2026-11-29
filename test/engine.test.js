@@ -18,7 +18,7 @@ test('당첨 인원만큼 사전 등록해야 신청할 수 있고 관리자는 
 
 test('관리 역할 부여는 소유자만 가능하며 다른 서버의 정보는 접근할 수 없다', async t => {
   const f = fixture(t), eid = await f.event({ start: false });
-  assert.throws(() => f.engine.configure(GUILD, MANAGER, 'manager_roles', []), /소유자만/);
+  assert.throws(() => f.engine.configure(GUILD, MANAGER, 'manager_roles', []), /이 서버의 소유자·Discord 관리자만/);
   assert.throws(() => f.engine.event(eid, OTHER_GUILD), /이 서버/);
   assert.throws(() => f.engine.configure(GUILD, OWNER, 'blocked_roles', [GUILD]), /everyone/);
   assert.throws(() => f.engine.approveEvent(GUILD, HOST, eid), /관리자만/);

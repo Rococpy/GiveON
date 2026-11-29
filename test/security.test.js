@@ -9,7 +9,7 @@ import { vault } from '../src/vault.js';
 import { readContent } from '../src/media.js';
 import { Store } from '../src/store.js';
 import { commands } from '../src/commands.js';
-import { fixture, actor, GUILD, HOST } from './helpers.js';
+import { fixture, actor, GUILD, HOST,OWNER } from './helpers.js';
 
 test('추첨은 세 번 섞고 균등 인덱스로 중복 없이 선택하며 입력 순서를 보존한다', () => {
   const input = ['a', 'b', 'c', 'd'], bounds = [];
@@ -88,8 +88,8 @@ test('SQLite 재개방·암호화·실제 삭제·실행 잠금 검증', async t
   assert.ok(store.get("SELECT name FROM sqlite_master WHERE type='table' AND name='panels'"));
   assert.ok(store.get("SELECT name FROM sqlite_master WHERE type='table' AND name='guild_time_limits'"));
   const limits={duration_min:10,duration_max:120,claim_min:5,claim_max:30};
-  const reopened=fixture(t,store,{productionLimits:true});reopened.engine.setTimeLimits(GUILD,actor(1),limits);
-  reopened.engine.setApplicationLimits(GUILD,actor(1),{daily_limit:9,prize_mib:25});
+  const reopened=fixture(t,store,{productionLimits:true});reopened.engine.setTimeLimits(GUILD,OWNER,limits);
+  reopened.engine.setApplicationLimits(GUILD,OWNER,{daily_limit:9,prize_mib:25});
   store.close();store=new Store(path);
   const again=fixture(t,store,{productionLimits:true});assert.deepEqual(again.engine.timeLimits(GUILD),limits);assert.equal(again.engine.applicationLimits(GUILD).daily_limit,9);assert.equal(again.engine.applicationLimits(GUILD).prize_mib,25);
   assert.deepEqual(Buffer.from(store.get('SELECT name FROM prizes WHERE event_id=? AND slot=1',eid).name),nameBlob);assert.equal(again.engine.product(store.event(eid),1,true).revealAfterDelivery,true);assert.equal(again.engine.product(store.event(eid),1).publicName,false);
