@@ -11,13 +11,17 @@ const summary = ids => ids.length ? ids.slice(0,5).map(id=>`<@&${id}>`).join(' '
 export class SetupFlow {
   constructor(engine,transport) { Object.assign(this,{engine,transport,store:engine.store});this.publishing=new Set(); }
   configuration(gid) { return JSON.stringify(this.store.guild(gid)); }
+  requireSetup(gid,actor) {
+    this.engine.guard();
+    check(this.engine.serverAdmin(gid,actor),'초기설정은 봇을 추가할 수 있는 이 서버의 서버 관리 권한 보유자만 할 수 있어요.');
+  }
   requireReady(gid,actor) {
     this.engine.requireManager(gid,actor);
     const settings=this.store.guild(gid),panel=this.store.get('SELECT * FROM panels WHERE guild_id=?',gid);
     check(panel?.state==='READY'&&panel.message_id&&settings.event_channel&&settings.manager_channel,'먼저 /gon init으로 초기설정을 완료하고 신청 안내를 게시해주세요.');
   }
   start(gid,actor,channelId) {
-    this.engine.requireManager(gid,actor);
+    this.requireSetup(gid,actor);
     check(!this.publishing.has(gid),'다른 초기설정을 게시 중이에요. 잠시 후 다시 시도해주세요.');
     const settings=this.store.guild(gid),data={panel_channel:this.store.get('SELECT channel_id FROM panels WHERE guild_id=?',gid)?.channel_id||channelId};
     for(const key of Object.keys(ROLES))data[key]=JSON.parse(settings[key]);
@@ -28,7 +32,7 @@ export class SetupFlow {
     return this.modal(gid,actor,token,'channels');
   }
   session(gid,actor,token) {
-    this.engine.requireManager(gid,actor);
+    this.requireSetup(gid,actor);
     check(!this.publishing.has(gid),'설정 완료와 안내 게시를 처리 중이에요. 잠시 기다려주세요.');
     const session=this.store.get('SELECT * FROM setup_sessions WHERE guild_id=? AND user_id=? AND token=?',gid,actor.userId,token);
     check(session,'이 초기설정 화면은 만료됐어요. /gon init을 다시 실행해주세요.');
@@ -114,7 +118,7 @@ export class SetupFlow {
     this.publishing.add(gid);
     try {
       await this.validateChannels(guild,s.data);
-      const currentActor=await this.transport.member(gid,actor.userId);check(currentActor,'서버 멤버 정보를 확인하지 못했어요.');this.engine.requireManager(gid,currentActor);
+      const currentActor=await this.transport.member(gid,actor.userId);check(currentActor,'서버 멤버 정보를 확인하지 못했어요.');this.requireSetup(gid,currentActor);
       check(s.baseline===this.configuration(gid),'다른 관리자가 설정을 변경했어요. /gon init을 다시 실행해 최신 설정을 확인해주세요.');
       this.store.tx(()=>{
         for(const key of ['event_channel','manager_channel',...Object.keys(ROLES)]) {

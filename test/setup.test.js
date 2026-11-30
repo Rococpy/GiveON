@@ -57,18 +57,18 @@ test('초기설정 토큰은 서버·실행자·현재 관리 권한에 귀속�
   const f=setup(t);f.flow.start(GUILD,OWNER,PANEL);const token=f.token();
   assert.throws(()=>f.flow.modal(GUILD,OWNER,token,'roles'),/먼저 채널/);
   await assert.rejects(f.flow.finish(GUILD,OWNER,token,f.guild),/최종 확인/);
-  assert.throws(()=>f.flow.view(GUILD,MANAGER,token),/만료/);assert.throws(()=>f.flow.view(OTHER_GUILD,OWNER,token),/만료/);
-  assert.throws(()=>f.flow.start(GUILD,HOST,PANEL),/관리자만/);
-  await ready(f,MANAGER);const managerToken=f.token(MANAGER);f.members.set(MANAGER.userId,{...MANAGER,roles:[]});
-  await assert.rejects(f.flow.finish(GUILD,MANAGER,managerToken,f.guild),/관리자만/);assert.equal(f.calls.length,0);
+  assert.throws(()=>f.flow.view(GUILD,MANAGER,token),/서버 관리 권한/);assert.throws(()=>f.flow.view(OTHER_GUILD,OWNER,token),/만료/);
+  assert.throws(()=>f.flow.start(GUILD,HOST,PANEL),/서버 관리 권한/);
+  const delegate={...MANAGER,adminGuildIds:[GUILD]};f.add(delegate);await ready(f,delegate);const managerToken=f.token(delegate);f.members.set(MANAGER.userId,MANAGER);
+  await assert.rejects(f.flow.finish(GUILD,delegate,managerToken,f.guild),/서버 관리 권한/);assert.equal(f.calls.length,0);
 });
-test('지정 관리자의 팝업에는 관리 역할 편집이 없고 위조 필드도 소유자 권한을 만들지 못한다',async t=>{
-  const f=setup(t);f.flow.start(GUILD,MANAGER,PANEL);const token=f.token(MANAGER);
-  await f.flow.submitChannels(GUILD,MANAGER,token,fieldData(),f.guild);
-  const modal=f.flow.modal(GUILD,MANAGER,token,'roles').toJSON();assert.equal(modal.components.length,4);
-  assert.ok(modal.components.every(c=>c.component?.custom_id!=='manager_roles'));
-  f.flow.submitRoles(GUILD,MANAGER,token,fieldData(channelData,{manager_roles:[ALLOW_ROLE]}));
-  await f.flow.finish(GUILD,MANAGER,token,f.guild);assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[MANAGER_ROLE]);
+test('지정 관리 역할만으로는 초기설정을 열지 못하고 서버 관리 권한 보유자가 역할을 지정한다',async t=>{
+  const f=setup(t);assert.equal(f.engine.manager(GUILD,MANAGER),true);
+  assert.throws(()=>f.flow.start(GUILD,MANAGER,PANEL),/서버 관리 권한/);assert.equal(f.store.all('SELECT * FROM setup_sessions').length,0);
+  const installer={...HOST,adminGuildIds:[GUILD]};f.add(installer);f.flow.start(GUILD,installer,PANEL);const token=f.token(installer);
+  await f.flow.submitChannels(GUILD,installer,token,fieldData(),f.guild);
+  f.flow.submitRoles(GUILD,installer,token,fieldData(channelData,{manager_roles:[ALLOW_ROLE]}));
+  await f.flow.finish(GUILD,installer,token,f.guild);assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[ALLOW_ROLE]);
 });
 test('다른 관리자의 변경·삭제된 채널은 오래된 최종 확인으로 덮거나 게시하지 않는다',async t=>{
   const f=setup(t),token=await ready(f);

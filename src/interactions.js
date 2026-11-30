@@ -75,7 +75,7 @@ export function handler(engine,transport) {
   function settingsView(i,a,key='condition_roles',notice='') {
     engine.requireManager(i.guildId,a);
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
-    if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 소유자·Discord 관리자만 설정할 수 있어요.');
+    if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
     return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n채널과 역할을 여기서 바로 선택하세요. 선택 즉시 저장됩니다.\n현재 역할 설정: **${ROLES[key]}**${key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':''}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
@@ -100,7 +100,7 @@ export function handler(engine,transport) {
   function rolesView(i,a,key) {
     engine.requireManager(i.guildId,a);
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
-    if (key==='manager_roles') requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 소유자·Discord 관리자만 설정할 수 있어요.');
+    if (key==='manager_roles') requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     return settingsView(i,a,key);
   }
   async function conditionView(i,a,eid) {

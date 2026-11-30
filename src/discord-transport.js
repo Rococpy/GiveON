@@ -36,7 +36,7 @@ export class DiscordTransport {
       const guild = await this.client.guilds.fetch(guildId);
       const member = await guild.members.fetch({ user: userId, force: true });
       return { userId: member.id, roles: [...member.roles.cache.keys()], isBot: member.user.bot,
-        adminGuildIds:guild.ownerId===member.id||member.permissions?.has(PermissionFlagsBits.Administrator)?[guildId]:[] };
+        adminGuildIds:guild.ownerId===member.id||member.permissions?.has(PermissionFlagsBits.Administrator)||member.permissions?.has(PermissionFlagsBits.ManageGuild)?[guildId]:[] };
     } catch (error) { if ([10007, 10013].includes(error.code)) return null; throw markDefinite(error); }
   }
   eventEmbed(event,{revealPrivate=false}={}) {

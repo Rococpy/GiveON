@@ -120,7 +120,7 @@ export class Engine {
     this.requireManager(guildId, actor);
     const allowed = ['manager_channel', 'event_channel', 'manager_roles', 'condition_roles', 'blocked_roles', 'mention_roles'];
     if (!allowed.includes(key)) fail('지원하지 않는 설정이에요.');
-    if (key === 'manager_roles' && !this.serverAdmin(guildId,actor)) fail('관리 역할은 이 서버의 소유자·Discord 관리자만 변경할 수 있어요.');
+    if (key === 'manager_roles' && !this.serverAdmin(guildId,actor)) fail('관리 역할은 이 서버의 서버 관리 권한 보유자만 변경할 수 있어요.');
     this.store.guild(guildId);
     if (key.endsWith('_roles')) {
       if (!Array.isArray(value) || value.length > 20 || value.some(role => !/^\d{15,22}$/.test(role) || role === guildId)) {

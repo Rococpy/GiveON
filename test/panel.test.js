@@ -97,8 +97,9 @@ test('init은 지정 관리자에게만 비공개 초기설정을 열며 바로 
   const f=setup(t),calls=[];
   f.transport.panel={async ensure(guild,channel){calls.push(channel);return{id:'message',channelId:channel};}};
   const denied=request(HOST,'init',{},'chat');denied.client={guilds:{async fetch(){return{id:GUILD};}}};
-  await f.handle(denied);assert.equal(calls.length,0);assert.match(denied.replies[0].content,/관리자만/);
-  const allowed=request(MANAGER,'init',{},'chat');allowed.client=denied.client;
+  await f.handle(denied);assert.equal(calls.length,0);assert.match(denied.replies[0].content,/서버 관리 권한/);
+  const registered=request(MANAGER,'init',{},'chat');registered.client=denied.client;await f.handle(registered);assert.match(registered.replies[0].content,/서버 관리 권한/);
+  const allowed=request(OWNER,'init',{},'chat');allowed.client=denied.client;
   await f.handle(allowed);assert.deepEqual(calls,[]);assert.equal(allowed.deferred,undefined);
   assert.match(allowed.modal.toJSON().title,/1\/3.*채널 설정/);assert.equal(f.store.all('SELECT * FROM setup_sessions').length,1);
 });
@@ -167,7 +168,7 @@ test('조건 후보 목록 관리와 소유자의 관리 역할 부여 권한을
   const noPermission=request(HOST,`ui:condition:${eid}:allow_roles`,{values:[ALLOW_ROLE]},'select');await f.handle(noPermission);assert.match(noPermission.replies[0].content,/등록하지 않은/);
   f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE,DENY_ROLE]);
   const allowed=request(MANAGER,`ui:condition:${eid}:deny_roles`,{values:[DENY_ROLE]},'select');await f.handle(allowed);assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);
-  const grant=request(MANAGER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(grant);assert.match(grant.replies[0].content,/이 서버의 소유자·Discord 관리자만/);
+  const grant=request(MANAGER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(grant);assert.match(grant.replies[0].content,/이 서버의 서버 관리 권한 보유자만/);
   const owner=request(OWNER,'ui:roleset:manager_roles',{values:[ALLOW_ROLE]},'select');await f.handle(owner);assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[ALLOW_ROLE]);
 });
 
