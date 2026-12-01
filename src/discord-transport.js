@@ -3,7 +3,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBui
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
-import { eventTimesText } from './time-limits.js';
+import { eventTimesText,formatMinutes } from './time-limits.js';
 import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary } from './message-format.js';
 
 export const statuses = {
@@ -46,8 +46,11 @@ export class DiscordTransport {
     const embed = new EmbedBuilder().setColor(eventColor(event.status)).setTitle(event.title).setDescription(`**${statuses[event.status]||event.status}**\n\n${event.description}`)
       .addFields(
         { name: '주최자', value: `<@${event.owner_id}>`, inline: true },
-        { name: '당첨 인원 / 참여자', value: `${event.winner_count}명 / ${entries}명`, inline: true },
-        { name: '진행 시간 / 수령 시간', value: eventTimesText(event)+(event.ends_at?`\n참여 마감 ${deadline(event.ends_at)}`:''), inline: false },
+        { name: '당첨 인원', value: `**${event.winner_count}명**`, inline: true },
+        { name: '참여 인원', value: `**${entries}명**`, inline: true },
+        { name: '진행 시간', value: `**${formatMinutes(event.duration_ms/60000)}**`, inline: true },
+        { name: '수령 시간', value: `**${formatMinutes(event.claim_ms/60000)}**`, inline: true },
+        ...(event.ends_at?[{ name: '참여 마감', value: deadline(event.ends_at), inline: false }]:[]),
         { name: '상품', value: productSummary(this.store,this.vault,event,{revealPrivate,limit:3}) },
       ).setFooter({ text: `GiveON · 이벤트 ${event.id}` });
     embed.addFields(...roleConditionFields(event));
@@ -62,7 +65,7 @@ export class DiscordTransport {
     const entries=this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n;
     const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event,8);
     const header=`## ${event.title}\n-# ${statuses[event.status]||event.status} · 주최자 <@${event.owner_id}>`;
-    const details=`**당첨 / 참여** ${event.winner_count}명 / ${entries}명\n**진행 / 수령** ${eventTimesText(event)}${event.ends_at?`\n**참여 마감** ${deadline(event.ends_at)}`:''}`;
+    const details=`### 당첨 ${event.winner_count}명 · 참여 ${entries}명${event.ends_at?`\n\n**참여 마감**\n${deadline(event.ends_at)}`:''}\n\n진행 시간 **${formatMinutes(event.duration_ms/60000)}** · 수령 시간 **${formatMinutes(event.claim_ms/60000)}**`;
     const products=`### 상품\n${productSummary(this.store,this.vault,event)}`;
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${clip(event.proof_instructions,650)}${event.proof_instructions.length>650?'\n전체 인증 안내는 상세 보기에서 확인하세요.':''}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ${event.id}`;
