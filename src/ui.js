@@ -42,7 +42,7 @@ export function productModal(event,product) {
   return new ModalBuilder().setCustomId(`form:product:${event.id}:${product.slot}`).setTitle(`${product.slot}번 상품 정보`)
     .addLabelComponents(input('name','상품명 (당첨자에게는 항상 표시)',100,false,true,product.named?product.name:undefined),
       new LabelBuilder().setLabel('상품명 공개 설정').setDescription('수령 후 공개는 상품명만 해당합니다. 실물은 주최자 연락 안내 완료 기준입니다.').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('visibility').setRequired(true).setMinValues(1).setMaxValues(1)
-        .addOptions({label:'지금 공개',value:'public',default:product.publicName},{label:'계속 비공개 · 당첨자와 심사자만 확인',value:'private',default:!product.publicName&&!product.revealAfterDelivery},{label:'비공개 · 수령 완료 후 상품명 공개',value:'after_delivery',default:!product.publicName&&product.revealAfterDelivery})));
+        .addOptions({label:'공개',value:'public',default:product.publicName},{label:'수령 완료 후 공개',value:'after_delivery',default:!product.publicName&&product.revealAfterDelivery},{label:'비공개',value:'private',default:!product.publicName&&!product.revealAfterDelivery})));
 }
 export function templateMetaModal(template=null) {
   return new ModalBuilder().setCustomId(template?`form:templatemeta:${template.id}`:'form:templatenew').setTitle('안내 템플릿')

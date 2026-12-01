@@ -14,7 +14,7 @@ test('공개 선택은 세 가지이며 명시적 선택만 암호화 저장하�
   const i=interaction(HOST,`form:product:${eid}:1`,{name:'PRIVATE-AFTER',visibility:'after_delivery'},'modal');await handle(i);const p=f.engine.product(current(f,eid),1,true);
   assert.equal(p.revealAfterDelivery,true);assert.equal(p.publicName,false);assert.equal(f.engine.product(current(f,eid),1).name,'비공개 상품');
   const row=f.store.get('SELECT name,secret,name_public FROM prizes WHERE event_id=?',eid);assert.equal(row.name_public,0);assert.equal(Buffer.from(row.name).includes(Buffer.from('PRIVATE-AFTER')),false);assert.equal(f.encryption.open(row.name,`product-name:${eid}:1`).revealAfterDelivery,true);assert.deepEqual(Buffer.from(row.secret),before);
-  const modal=productModal(current(f,eid),p).toJSON(),choices=modal.components[1].component.options;assert.deepEqual(choices.map(c=>c.value),['public','private','after_delivery']);assert.deepEqual(choices.filter(c=>c.default).map(c=>c.value),['after_delivery']);assert.match(JSON.stringify(modal),/실물.*연락 안내/);
+  const modal=productModal(current(f,eid),p).toJSON(),choices=modal.components[1].component.options;assert.deepEqual(choices.map(c=>c.value),['public','after_delivery','private']);assert.deepEqual(choices.filter(c=>c.default).map(c=>c.value),['after_delivery']);assert.match(JSON.stringify(modal),/실물.*연락 안내/);
   assert.throws(()=>f.engine.setProductInfo(GUILD,HOST,eid,1,'name',true,true),/공개 여부/);assert.throws(()=>f.engine.setProductInfo(GUILD,HOST,eid,1,'name',false,'yes'),/공개 여부/);assert.throws(()=>f.engine.setProductInfo(GUILD,MANAGER,eid,1,'name',false,true),/본인의/);
   f.engine.setProductInfo(GUILD,HOST,eid,1,'PRIVATE-STAYS',false);assert.equal(f.engine.product(current(f,eid),1,true).revealAfterDelivery,false);
 });
