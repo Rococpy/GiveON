@@ -2,6 +2,7 @@ import { EmbedBuilder,ButtonStyle,StringSelectMenuBuilder } from 'discord.js';
 import { UserError } from './engine.js';
 import { btn,row,back,payload,listView,conditionMenu } from './ui.js';
 import { timeLimitsText,eventTimesText } from './time-limits.js';
+import { roleConditionFields,productSummary } from './message-format.js';
 
 const roles=value=>JSON.parse(value||'[]');
 const mention=value=>roles(value).map(id=>`<@&${id}>`).join(', ')||'없음';
@@ -67,12 +68,12 @@ export class DraftFlow {
     const template=saved?.template_id?this.engine.template(saved.template_id,gid):null;
     const embed=new EmbedBuilder().setTitle(e.title).setDescription(e.description).setColor(0x18e979).addFields(
       {name:'진행 시간 / 수령 시간',value:eventTimesText(e),inline:true},{name:'당첨 인원',value:`${e.winner_count}명`,inline:true},
-      {name:'참여 가능 역할',value:mention(e.allow_roles)},{name:'참여 차단 역할',value:mention(e.deny_roles)},
-      {name:'인증',value:e.proof_required?e.proof_instructions:'없음'},
-      {name:'전달 방식',value:this.engine.deliverySummary(eid).label},{name:'상품 번호 · 실물 / 디지털',value:`${this.engine.deliverySummary(eid).directSlots.join(', ')||'없음'} / ${this.engine.deliverySummary(eid).digitalSlots.join(', ')||'없음'}`},
+      {name:'상품',value:productSummary(this.store,this.engine.vault,e,{revealPrivate:true,limit:5})},
     );
+    embed.addFields(...roleConditionFields(e));
+    if(e.proof_required)embed.addFields({name:'수령 전 인증 필요',value:e.proof_instructions});
     if(template)embed.addFields({name:'적용 템플릿',value:template.name});
-    return payload(`**5/5 · 최종 확인**\n내용을 확인하고 승인 요청을 누르세요. 상품 전달 원문은 이 화면에 표시하지 않습니다.\n서버 시간 범위: ${timeLimitsText(this.engine.timeLimits(gid))}\n범위가 변경된 경우 기본 정보 수정에서 시간을 다시 입력해주세요.`,[
+    return payload(`**5/5 · 최종 확인**\n신청 내용을 확인하고 **승인 요청**을 누르세요.\n-# 상품 전달 원문은 이 화면에 표시하지 않습니다.`,[
       row(btn(`ui:submit:${eid}`,'승인 요청',ButtonStyle.Success),btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`flow:step:${eid}:items:1`,'상품 수정',ButtonStyle.Secondary)),
       row(btn(`flow:choose:${eid}:0`,'템플릿 변경',ButtonStyle.Secondary),...(!template?[btn(`flow:step:${eid}:conditions`,'조건·인증 수정',ButtonStyle.Secondary)]:[]),btn(`ui:products:${eid}:0`,'상품명 목록 확인',ButtonStyle.Secondary),btn(`ui:cancel:${eid}`,'신청 취소',ButtonStyle.Danger)),
     ],[embed]);

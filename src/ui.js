@@ -123,13 +123,12 @@ export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=f
     if(people.page+1<people.pages)nav.push(btn(`ui:${eventPrefix}:${eventId}:${people.page+1}`,'다음',ButtonStyle.Secondary));
     nav.push(btn(`ui:${eventPrefix}:${eventId}:${people.page}`,'새로고침',ButtonStyle.Secondary));components.push(row(...nav));
   }
-  components.push(row(btn(`ui:${manage?'manageproducts':'products'}:${eventId}:0`,'상품 목록',ButtonStyle.Secondary)));
-  components.push(back());
-  return payload(`${!manage&&event.status==='PENDING'?'**관리자 승인 대기 중**\n관리자의 승인을 기다리고 있어요.\n':''}이벤트 번호: ${eventId}${own||manager ? `\n보관 중인 상품: ${count}건` : ''}${event.rejection_reason ? `\n거절 사유: ${event.rejection_reason}` : ''}`,components,[embed]);
+  components.push(row(btn(`ui:${manage?'manageproducts':'products'}:${eventId}:0`,'상품 목록',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary)));
+  return payload(`${!manage&&event.status==='PENDING'?'**관리자 승인 대기 중**\n관리자의 승인을 기다리고 있어요.':''}${event.status==='DRAFT'&&(own||manager)?`\n상품 등록 ${count}/${event.winner_count}건`:''}${event.rejection_reason ? `\n거절 사유: ${event.rejection_reason}` : ''}`.trim(),components,[embed]);
 }
 export function claimView(engine,guildId,actor,claimId,managerView=false) {
   const {claim,event}=engine.claim(claimId,guildId);
-  let description=`**${event.title}**\n당첨 번호: ${claim.id}\n${claim.slot}번 상품: **${engine.product(event,claim.slot,true).name}**\n상태: **${claim.status==='DELIVERED'&&engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}**`;
+  let description=`## ${claim.status==='DELIVERED'&&engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}\n**${event.title}**\n\n${claim.slot}번 상품: **${engine.product(event,claim.slot,true).name}**\n당첨 번호: \`${claim.id}\``;
   const actions=[];
   if (!managerView) {
     if (claim.status==='CLAIMABLE') { description+=`\n수령 기한: ${time(claim.claim_deadline)}`; actions.push(btn(`claim:${claimId}`,'수령',ButtonStyle.Success)); }
@@ -146,9 +145,7 @@ export function claimView(engine,guildId,actor,claimId,managerView=false) {
     if (claim.status==='DELIVERY_UNKNOWN') actions.push(btn(`ui:reconcile:${claimId}`,'기존 지급 확인'));
     if (['ANNOUNCING','CLAIMABLE','SUBMITTING','REVIEW'].includes(claim.status)) actions.push(btn(`ui:reroll:${claimId}`,'이 자리 리롤',ButtonStyle.Danger));
   }
-  const components=actions.length ? [row(...actions)] : [];
-  components.push(back());
-  return payload(description,components);
+  return payload(description,[row(...actions,btn('ui:home','닫기',ButtonStyle.Secondary))]);
 }
 
 export function productsView(engine,guildId,actor,eventId,page=0,manage=false){
