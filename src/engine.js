@@ -293,6 +293,33 @@ export class Engine {
     if(!Number.isInteger(slot)||slot<1||slot>event.winner_count||typeof name!=='string'||!name.trim()||name.length>100||typeof publicName!=='boolean'||typeof revealAfterDelivery!=='boolean'||(publicName&&revealAfterDelivery))fail('상품 번호·상품명(1~100자)·공개 여부를 확인해주세요.');
     this.store.tx(()=>{this.store.run('UPDATE prizes SET name=?,name_public=? WHERE event_id=? AND slot=?',this.vault.seal({text:name.trim(),revealAfterDelivery},`product-name:${eventId}:${slot}`),Number(publicName),eventId,slot);this.touchDraft(eventId);});
   }
+  // 상품 입력창 하나의 제출(상품명·공개 설정·전달 방식·디지털 내용)을 한 트랜잭션으로 저장합니다.
+  // direct가 undefined이면 현재 방식을 유지하고, content가 null이면 기존 디지털 내용을 유지합니다.
+  saveProduct(guildId,actor,eventId,slot,{name,publicName,revealAfterDelivery=false,direct,content=null}) {
+    this.guard();const event=this.event(eventId,guildId);
+    if(event.owner_id!==actor.userId||event.status!=='DRAFT')fail('본인의 초안에서만 상품 정보를 바꿀 수 있어요.');
+    if(!Number.isInteger(slot)||slot<1||slot>event.winner_count||typeof name!=='string'||!name.trim()||name.length>100||typeof publicName!=='boolean'||typeof revealAfterDelivery!=='boolean'||(publicName&&revealAfterDelivery))fail('상품 번호·상품명(1~100자)·공개 여부를 확인해주세요.');
+    if(direct!==undefined&&typeof direct!=='boolean')fail('상품 자리와 전달 방식을 확인해주세요.');
+    const current=this.direct(eventId,slot),mode=direct===undefined?current:direct,prize=!mode&&content?content:null;
+    if(prize)this.validateContent(prize);
+    const size=prize?attachmentBytes(prize):0,secret=prize?this.vault.seal(prize,`prize:${eventId}:${slot}`):null;
+    this.store.tx(()=>{
+      this.store.run('UPDATE prizes SET name=?,name_public=? WHERE event_id=? AND slot=?',this.vault.seal({text:name.trim(),revealAfterDelivery},`product-name:${eventId}:${slot}`),Number(publicName),eventId,slot);
+      if(mode!==current){
+        this.store.run('UPDATE prizes SET delivery_mode=?,secret=? WHERE event_id=? AND slot=?',mode?'DIRECT':'DIGITAL',mode?this.vault.seal(this.contactContent(event,slot),`prize:${eventId}:${slot}`):null,eventId,slot);
+        this.store.run('DELETE FROM prize_uploads WHERE event_id=? AND slot=?',eventId,slot);
+      }
+      if(prize){
+        this.ensurePrizeUsage(eventId);
+        const total=Number(this.store.get('SELECT COALESCE(sum(u.attachment_bytes),0) n FROM prize_uploads u JOIN prizes p ON p.event_id=u.event_id AND p.slot=u.slot WHERE u.event_id=? AND p.secret IS NOT NULL',eventId).n);
+        const old=Number(this.store.get('SELECT attachment_bytes n FROM prize_uploads WHERE event_id=? AND slot=?',eventId,slot)?.n||0),next=total-old+size,limit=this.applicationLimits(guildId).prize_mib;
+        if(next>limit*1024*1024&&next>total)fail(`이벤트 전체 상품 첨부는 ${limit}MiB까지 등록할 수 있어요. 기존 상품은 유지됩니다.`);
+        this.store.run('UPDATE prizes SET secret=? WHERE event_id=? AND slot=?',secret,eventId,slot);
+        this.store.run('INSERT INTO prize_uploads(event_id,slot,attachment_bytes) VALUES (?,?,?) ON CONFLICT(event_id,slot) DO UPDATE SET attachment_bytes=excluded.attachment_bytes',eventId,slot,size);
+      }
+      this.touchDraft(eventId);
+    });
+  }
   product(event,slot,revealPrivate=false){return productInfo(this.store,this.vault,event,slot,revealPrivate);}
   products(guildId,actor,eventId,page=0){
     this.guard();const event=this.visibleEvent(guildId,actor,eventId);

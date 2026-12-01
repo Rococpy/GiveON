@@ -71,17 +71,39 @@ test('템플릿 변경은 재확인하게 하며 다시 선택해도 입력 시�
   f.engine.submit(GUILD,HOST,eid);assert.equal(f.store.event(eid).status,'PENDING');
 });
 
-test('직접 신청은 조건→인증→상품1→상품2→최종확인으로 이어지고 중간 상태를 복구한다',async t=>{
+test('직접 신청은 기본 정보→참여 설정→상품(입력창 하나)→최종 확인 4단계로 이어지고 중간 상태를 복구한다',async t=>{
   const f=setup(t),create=request(HOST,'form:create',{title:'순차 신청',description:'설명',duration:'60',claim:'30',winners:'2'},'modal');await f.handle(create);
-  const e=f.store.get('SELECT * FROM events WHERE owner_id=?',HOST.userId);assert.match(create.replies[0].content,/2\/5/);
-  const next=request(HOST,`flow:step:${e.id}:verification`);await f.handle(next);assert.match(next.replies[0].content,/3\/5/);
-  const noProof=request(HOST,`flow:noproof:${e.id}`);await f.handle(noProof);assert.match(noProof.replies[0].content,/4\/5/);
-  for(const slot of [1,2]){const info=request(HOST,`form:product:${e.id}:${slot}`,{name:`상품 ${slot}`,visibility:'public'},'modal');await f.handle(info);}
-  const open=request(HOST,`flow:prize:${e.id}:1`);await f.handle(open);const form=open.modal.toJSON();assert.equal(form.custom_id,`form:prize:${e.id}:1`);assert.equal(form.components.some(c=>c.component?.custom_id==='slot'),false);
-  const one=request(HOST,`form:prize:${e.id}:1`,{text:'SECRET-ONE'},'modal');await f.handle(one);assert.match(one.replies[0].content,/2번/);
-  const resumed=await new DraftFlow(f.engine,f.transport).view(GUILD,HOST,e.id);assert.match(resumed.content,/2번/);
-  const two=request(HOST,`form:prize:${e.id}:2`,{text:'SECRET-TWO'},'modal');await f.handle(two);assert.match(two.replies[0].content,/5\/5/);assert.equal(JSON.stringify(two.replies).includes('SECRET-'),false);
+  const e=f.store.get('SELECT * FROM events WHERE owner_id=?',HOST.userId);assert.match(create.replies[0].content,/2\/4 · 참여 설정/);assert.match(create.replies[0].content,/수령 전 인증\*\* · 없음/);
+  const proof=request(HOST,`form:proofsettings:${e.id}`,{instructions:'사진 제출'},'modal');await f.handle(proof);
+  assert.match(proof.replies[0].content,/2\/4/);assert.match(proof.replies[0].content,/필요 · 사진 제출/);assert.ok(JSON.stringify(proof.replies[0].components).includes('인증 해제'));
+  const keep=request(HOST,`flow:step:${e.id}:items`);await f.handle(keep);assert.match(keep.replies[0].content,/3\/4 · 상품 등록 \(0\/2\)/);assert.equal(f.store.event(e.id).proof_required,1);
+  const legacy=request(HOST,`flow:step:${e.id}:verification`);await f.handle(legacy);assert.match(legacy.replies[0].content,/2\/4/);
+  const off=request(HOST,`flow:noproof:${e.id}`);await f.handle(off);assert.match(off.replies[0].content,/2\/4/);assert.equal(f.store.event(e.id).proof_required,0);
+  const open=request(HOST,`flow:product:${e.id}:1`);await f.handle(open);const form=open.modal.toJSON();
+  assert.deepEqual(form.components.map(c=>c.component.custom_id),['name','visibility','delivery','text','images']);
+  const one=request(HOST,`form:product:${e.id}:1`,{name:'상품 1',visibility:'public',delivery:'digital',text:'SECRET-ONE'},'modal');await f.handle(one);assert.match(one.replies[0].content,/2번 상품/);assert.match(one.replies[0].content,/\(1\/2\)/);
+  const resumed=await new DraftFlow(f.engine,f.transport).view(GUILD,HOST,e.id);assert.match(resumed.content,/2번 상품/);
+  const two=request(HOST,`form:product:${e.id}:2`,{name:'상품 2',visibility:'private',delivery:'digital',text:'SECRET-TWO'},'modal');await f.handle(two);assert.match(two.replies[0].content,/4\/4 · 최종 확인/);assert.equal(JSON.stringify(two.replies).includes('SECRET-'),false);
   const submit=request(HOST,`ui:submit:${e.id}`);await f.handle(submit);assert.equal(f.store.event(e.id).status,'PENDING');
+});
+
+test('상품 입력창은 내용이 비면 기존 내용을 유지하고, 상품명만 저장하면 같은 자리에 머물며, 실물 전환은 그 자리 내용만 지운다',async t=>{
+  const f=setup(t),create=request(HOST,'form:create',{title:'입력창',description:'설명',duration:'60',claim:'30',winners:'2'},'modal');await f.handle(create);
+  const eid=f.store.get('SELECT id FROM events WHERE owner_id=?',HOST.userId).id,secret=slot=>f.store.get('SELECT secret FROM prizes WHERE event_id=? AND slot=?',eid,slot).secret;
+  const nameOnly=request(HOST,`form:product:${eid}:1`,{name:'이름만',visibility:'public',delivery:'digital'},'modal');await f.handle(nameOnly);
+  assert.match(nameOnly.replies[0].content,/1번 상품: 이름만/);assert.match(nameOnly.replies[0].content,/아직 등록하지 않았어요/);assert.equal(secret(1),null);
+  const filled=request(HOST,`form:product:${eid}:1`,{name:'이름만',visibility:'public',delivery:'digital',text:'SECRET-ONE'},'modal');await f.handle(filled);assert.match(filled.replies[0].content,/2번 상품/);
+  const sealed=Buffer.from(secret(1));
+  const rename=request(HOST,`form:product:${eid}:1`,{name:'바뀐 이름',visibility:'public',delivery:'digital'},'modal');await f.handle(rename);
+  assert.deepEqual(Buffer.from(secret(1)),sealed);assert.equal(f.engine.product(f.store.event(eid),1,true).name,'바뀐 이름');
+  const two=request(HOST,`form:product:${eid}:2`,{name:'실물',visibility:'public',delivery:'direct',text:'무시되는 내용'},'modal');await f.handle(two);
+  assert.equal(f.engine.direct(eid,2),true);assert.match(two.replies[0].content,/4\/4/);
+  const toDirect=request(HOST,`form:product:${eid}:1`,{name:'바뀐 이름',visibility:'public',delivery:'direct'},'modal');await f.handle(toDirect);
+  assert.equal(f.engine.direct(eid,1),true);assert.notDeepEqual(Buffer.from(secret(1)),sealed);assert.equal(f.store.get('SELECT count(*) n FROM prize_uploads WHERE event_id=? AND slot=1',eid).n,0);
+  const denied=request(MANAGER,`form:product:${eid}:1`,{name:'남의 이름',visibility:'public',delivery:'digital',text:'X'},'modal');await f.handle(denied);
+  assert.match(denied.replies[0].content,/본인의/);assert.equal(f.engine.product(f.store.event(eid),1,true).name,'바뀐 이름');
+  const legacy=request(HOST,`form:product:${eid}:2`,{name:'구 입력창',visibility:'public'},'modal');legacy.fields.getTextInputValue=key=>{if(key==='text')throw new Error('missing');return key==='name'?'구 입력창':'';};
+  legacy.fields.getStringSelectValues=key=>{if(key==='delivery')throw new Error('missing');return ['public'];};await f.handle(legacy);assert.equal(f.engine.direct(eid,2),true);assert.equal(f.engine.product(f.store.event(eid),2,true).name,'구 입력창');
 });
 
 test('템플릿 선택 화면은 사용 중인 목록만 노출하며 선택 후 시간 입력창을 연다',async t=>{
@@ -92,7 +114,7 @@ test('템플릿 선택 화면은 사용 중인 목록만 노출하며 선택 후
   const modal=choose.modal.toJSON();assert.equal(modal.custom_id,`form:templatecreate:${tid}`);assert.equal(modal.components.length,5);
   const fields=modal.components.filter(c=>c.type===18).map(c=>c.component.custom_id);assert.deepEqual(fields,['title','duration','claim','winners']);
   const create=request(HOST,`form:templatecreate:${tid}`,{title:'템플릿 상품',duration:'123',claim:'15',winners:'1'},'modal');await f.handle(create);
-  assert.match(create.replies[0].content,/4\/5/);assert.equal(f.store.get('SELECT duration_ms FROM events WHERE title=?','템플릿 상품').duration_ms,123*60000);
+  assert.match(create.replies[0].content,/2\/3 · 상품 등록/);assert.equal(modal.title,'1/3 · 이벤트 기본 정보');assert.equal(f.store.get('SELECT duration_ms FROM events WHERE title=?','템플릿 상품').duration_ms,123*60000);
 });
 
 test('설정은 채널 두 개와 역할 종류·목록을 한 화면에서 고른다',async t=>{

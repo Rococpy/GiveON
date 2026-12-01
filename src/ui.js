@@ -15,7 +15,7 @@ const input = (id,label,max=100,paragraph=false,required=true,value,description)
   return description?item.setDescription(description):item;
 };
 export function createModal(event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
-  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacecreate:${replaceDraftId}`:event?`form:details:${event.id}`:'form:create').setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/5 · 이벤트 기본 정보').addLabelComponents(
+  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacecreate:${replaceDraftId}`:event?`form:details:${event.id}`:'form:create').setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/4 · 이벤트 기본 정보').addLabelComponents(
     input('title','이벤트명',100,false,true,event?.title,replaceDraftId?'제출하면 기존 초안은 취소되고 등록한 상품 내용은 삭제됩니다. 닫으면 기존 초안이 유지됩니다.':undefined), input('description','상세 설명',1800,true,true,event?.description),
     input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),
     input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),
@@ -23,7 +23,7 @@ export function createModal(event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId
   );
 }
 export function templateCreateModal(template,event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
-  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacetemplate:${replaceDraftId}:${template.id}`:event?`form:templatedetails:${event.id}`:`form:templatecreate:${template.id}`).setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'이벤트 기본 정보')
+  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacetemplate:${replaceDraftId}:${template.id}`:event?`form:templatedetails:${event.id}`:`form:templatecreate:${template.id}`).setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/3 · 이벤트 기본 정보')
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${replaceDraftId?'제출하면 기존 초안은 취소되고 등록 상품 내용이 삭제됩니다. 닫으면 기존 초안이 유지됩니다.\n\n':''}**${template.name}**\n${template.description}\n\n등록된 참여·차단 역할과 인증 설정이 함께 적용됩니다.`))
     .addLabelComponents(input('title','이벤트명',100,false,true,event?.title),input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),input('winners','당첨 인원',3,false,true,String(event?.winner_count||1)));
 }
@@ -38,11 +38,17 @@ export function applicationLimitsModal(limits,storage=false) {
   return storage?modal.addLabelComponents(input('draft_idle_days','미수정 초안 보관 기간 (일)',3,false,true,String(limits.draft_idle_days),'1~365일. 화면 조회만으로 보관 기간을 연장하지 않습니다.'),input('prize_mib','이벤트 상품 첨부 총량 (MiB)',4,false,true,String(limits.prize_mib),'1~1024MiB. 개별 상품의 8MiB 제한은 유지합니다.')):
     modal.addLabelComponents(input('max_drafts','작성 중 초안 최대 개수',3,false,true,String(limits.max_drafts),'1~100개. 한도에 도달하면 기존 초안을 이어씁니다.'),input('max_pending','승인 대기 최대 개수',3,false,true,String(limits.max_pending),'1~100개'),input('cooldown_minutes','새 초안 생성 간격 (분)',4,false,true,String(limits.cooldown_minutes),'0~1440분. 0은 간격 제한 없음'),input('daily_limit','최근 24시간 초안 생성 횟수',5,false,true,String(limits.daily_limit),'1~10000회. 취소·거절해도 횟수는 유지합니다.'));
 }
-export function productModal(event,product) {
-  return new ModalBuilder().setCustomId(`form:product:${event.id}:${product.slot}`).setTitle(`${product.slot}번 상품 정보`)
+export function productModal(event,product,registered=false) {
+  const digital=!product.direct,kept=digital&&registered;
+  return new ModalBuilder().setCustomId(`form:product:${event.id}:${product.slot}`).setTitle(`${product.slot}번 상품`)
     .addLabelComponents(input('name','상품명 (당첨자에게는 항상 표시)',100,false,true,product.named?product.name:undefined),
       new LabelBuilder().setLabel('상품명 공개 설정').setDescription('수령 후 공개는 상품명만 해당합니다. 실물은 주최자 연락 안내 완료 기준입니다.').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('visibility').setRequired(true).setMinValues(1).setMaxValues(1)
-        .addOptions({label:'공개',value:'public',default:product.publicName},{label:'수령 완료 후 공개',value:'after_delivery',default:!product.publicName&&product.revealAfterDelivery},{label:'비공개',value:'private',default:!product.publicName&&!product.revealAfterDelivery})));
+        .addOptions({label:'공개',value:'public',default:product.publicName},{label:'수령 완료 후 공개',value:'after_delivery',default:!product.publicName&&product.revealAfterDelivery},{label:'비공개',value:'private',default:!product.publicName&&!product.revealAfterDelivery})),
+      new LabelBuilder().setLabel('전달 방식').setDescription(kept?'실물로 바꾸면 이 자리에 등록한 디지털 내용이 삭제됩니다.':'실물은 주최자 연락 안내를 자동으로 준비합니다.').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('delivery').setRequired(true).setMinValues(1).setMaxValues(1)
+        .addOptions({label:'디지털 · 봇이 DM으로 자동 전달',value:'digital',default:digital},{label:'실물·직접 전달 · 주최자와 직접 연락',value:'direct',default:!digital})),
+      input('text','전달 메시지 (디지털만 · 이미지만 첨부해도 됨)',1800,true,false,undefined,kept?'비워두면 기존 내용을 유지합니다. 실물이면 비워두세요.':'실물·직접 전달이면 비워두세요.'),
+      new LabelBuilder().setLabel('이미지 첨부 (디지털만)').setDescription('최대 2장, 합계 8MiB. PNG·JPG·GIF·WebP')
+        .setFileUploadComponent(new FileUploadBuilder().setCustomId('images').setMinValues(0).setMaxValues(2).setRequired(false).setFileTypes('.png','.jpg','.jpeg','.gif','.webp')));
 }
 export function templateMetaModal(template=null) {
   return new ModalBuilder().setCustomId(template?`form:templatemeta:${template.id}`:'form:templatenew').setTitle('안내 템플릿')

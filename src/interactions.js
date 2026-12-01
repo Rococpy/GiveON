@@ -149,7 +149,7 @@ export function handler(engine,transport) {
           form=selected?.template_id?templateCreateModal(engine.template(selected.template_id,i.guildId),e,engine.timeLimits(i.guildId)):createModal(e,engine.timeLimits(i.guildId));
         }
         if(kind==='flow'&&action==='template'&&arg==='new')form=templateCreateModal(engine.templateForUse(i.values[0],i.guildId),null,engine.timeLimits(i.guildId));
-        if(kind==='flow'&&action==='product'){const e=draft(i.guildId,a,arg),slot=Number(extra);requireThat(Number.isInteger(slot)&&slot>=1&&slot<=e.winner_count,'상품 번호를 확인해주세요.');form=productModal(e,engine.product(e,slot,true));}
+        if(kind==='flow'&&action==='product'){const e=draft(i.guildId,a,arg),slot=Number(extra);requireThat(Number.isInteger(slot)&&slot>=1&&slot<=e.winner_count,'상품 번호를 확인해주세요.');form=productModal(e,engine.product(e,slot,true),Boolean(store.get('SELECT secret IS NOT NULL filled FROM prizes WHERE event_id=? AND slot=?',e.id,slot)?.filled));}
         if(kind==='flow'&&action==='prize'){
           const e=draft(i.guildId,a,arg),slot=Number(extra);requireThat(Number.isInteger(slot)&&slot>=1&&slot<=e.winner_count,'상품 자리 번호가 잘못되었어요.');
           requireThat(!engine.direct(e.id,slot),'실물 자리는 연락 안내가 자동 준비되어 디지털 상품 입력이 필요하지 않아요.');
@@ -225,13 +225,22 @@ export function handler(engine,transport) {
           const e=draft(i.guildId,a,arg);engine.updateDraftDetails(i.guildId,a,arg,{title:i.fields.getTextInputValue('title'),description:action==='details'?i.fields.getTextInputValue('description'):e.description,durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))});
           return await renderEvent(i,a,arg);
         }
-        if(action==='product'){const visibility=i.fields.getStringSelectValues('visibility')[0];requireThat(['public','private','after_delivery'].includes(visibility),'상품명 공개 여부를 확인해주세요.');engine.setProductInfo(i.guildId,a,arg,Number(extra),i.fields.getTextInputValue('name'),visibility==='public',visibility==='after_delivery');return respond(i,await flow.view(i.guildId,a,arg,'items',Number(extra)));}
+        if(action==='product'){const visibility=i.fields.getStringSelectValues('visibility')[0];requireThat(['public','private','after_delivery'].includes(visibility),'상품명 공개 여부를 확인해주세요.');const slot=Number(extra);draft(i.guildId,a,arg);
+          let delivery;try{delivery=i.fields.getStringSelectValues('delivery')?.[0];}catch{delivery=undefined;}
+          const direct=delivery==='direct'?true:delivery==='digital'?false:undefined,toDigital=direct===false||(direct===undefined&&!engine.direct(arg,slot));
+          // 이전 버전 입력창(상품명·공개 설정만)으로 제출하면 내용 칸이 없으므로 기존 내용을 유지합니다.
+          let hasText=true;try{i.fields.getTextInputValue('text');}catch{hasText=false;}
+          const content=toDigital&&hasText?await contentFromModal(i):null;
+          engine.saveProduct(i.guildId,a,arg,slot,{name:i.fields.getTextInputValue('name'),publicName:visibility==='public',revealAfterDelivery:visibility==='after_delivery',direct,content:content&&(content.text.trim()||content.images.length)?content:null});
+          const filled=store.get('SELECT secret IS NOT NULL AND name IS NOT NULL done FROM prizes WHERE event_id=? AND slot=?',arg,slot)?.done,next=store.get('SELECT slot FROM prizes WHERE event_id=? AND (secret IS NULL OR name IS NULL) ORDER BY slot LIMIT 1',arg)?.slot;
+          return respond(i,await flow.view(i.guildId,a,arg,filled&&!next?'review':'items',filled?next:slot));
+        }
         if (action==='prize') {
           draft(i.guildId,a,arg);engine.setPrize(i.guildId,a,arg,extra?Number(extra):parseInteger(i.fields.getTextInputValue('slot')),await contentFromModal(i));
           const next=store.get('SELECT slot FROM prizes WHERE event_id=? AND (secret IS NULL OR name IS NULL) ORDER BY slot LIMIT 1',arg)?.slot;
           return await respond(i,await flow.view(i.guildId,a,arg,next?'items':'review',next||1));
         }
-        if (action==='proofsettings') { engine.setProofRequirement(i.guildId,a,arg,i.fields.getTextInputValue('instructions'));return await respond(i,await flow.view(i.guildId,a,arg,'items')); }
+        if (action==='proofsettings') { engine.setProofRequirement(i.guildId,a,arg,i.fields.getTextInputValue('instructions'));return await respond(i,await flow.view(i.guildId,a,arg,'conditions')); }
         if(action==='templatenew'||action==='templatemeta'){
           let tid=arg;
           if(action==='templatenew')tid=engine.createTemplate(i.guildId,a,i.fields.getTextInputValue('name'),i.fields.getTextInputValue('description'));
@@ -281,7 +290,7 @@ export function handler(engine,transport) {
         if(action==='replace')return respond(i,flow.choose(i.guildId,a,arg,pageNumber(extra),true));
         if(action==='custom'){engine.applyTemplate(i.guildId,a,arg,null);return await renderEvent(i,a,arg);}
         if(action==='step')return await respond(i,await flow.view(i.guildId,a,arg,extra,parts[4]?Number(parts[4]):null));
-        if(action==='noproof'){engine.setProofRequirement(i.guildId,a,arg,'');return await respond(i,await flow.view(i.guildId,a,arg,'items'));}
+        if(action==='noproof'){engine.setProofRequirement(i.guildId,a,arg,'');return await respond(i,await flow.view(i.guildId,a,arg,'conditions'));}
       }
       if(kind==='tpl'){
         engine.requireManager(i.guildId,a);

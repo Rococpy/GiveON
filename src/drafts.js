@@ -39,31 +39,40 @@ export class DraftFlow {
     const components=[];
     if(allowOptions.length)components.push(conditionMenu(`ui:condition:${eid}:allow_roles`,'참여 가능 역할',allowOptions,allowed));
     if(denyOptions.length)components.push(conditionMenu(`ui:condition:${eid}:deny_roles`,'참여 차단 역할',denyOptions,denied));
-    if(e.owner_id===a.userId){this.save(eid,'conditions');components.push(row(btn(`flow:step:${eid}:verification`,'다음 · 인증 설정',ButtonStyle.Success),btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`ui:conditionclear:${eid}`,'조건 해제',ButtonStyle.Secondary)));}
+    if(e.owner_id===a.userId){
+      this.save(eid,'conditions');
+      const remaining=this.store.get('SELECT slot FROM prizes WHERE event_id=? AND (secret IS NULL OR name IS NULL) LIMIT 1',eid);
+      components.push(row(btn(`flow:step:${eid}:${remaining?'items':'review'}`,remaining?'다음 · 상품 등록':'다음 · 최종 확인',ButtonStyle.Success),btn(`ui:proofsettings:${eid}`,e.proof_required?'인증 안내 수정':'수령 전 인증 설정'),...(e.proof_required?[btn(`flow:noproof:${eid}`,'인증 해제',ButtonStyle.Secondary)]:[])));
+      components.push(row(btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`ui:conditionclear:${eid}`,'조건 해제',ButtonStyle.Secondary),btn('ui:home','나중에 이어하기',ButtonStyle.Secondary)));
+    }
     else components.push(row(btn(`ui:conditionclear:${eid}`,'조건 해제',ButtonStyle.Secondary),btn(`ui:event:${eid}`,'돌아가기',ButtonStyle.Secondary)));
     const stale=[...allowed,...denied].some(id=>!options.some(r=>r.id===id));
-    return payload(`**2/5 · 참여 조건**\n${options.length?'필요한 역할을 선택하거나 제한 없이 다음으로 진행하세요. 한쪽에서 선택한 역할은 반대쪽 후보에서 제외됩니다.':'등록된 역할 후보가 없어 역할 제한 없이 진행합니다. 관리자는 설정에서 후보를 등록할 수 있어요.'}${stale?'\n등록 목록에서 빠진 기존 조건이 있어요. 다시 선택하거나 조건을 해제해주세요.':''}`,components);
+    const proof=e.proof_required?`필요 · ${e.proof_instructions.length>200?`${e.proof_instructions.slice(0,200)}…`:e.proof_instructions}`:'없음 · 당첨자가 바로 수령';
+    return payload(`**2/4 · 참여 설정**\n**참여 조건** · ${options.length?'필요한 역할을 고르거나 제한 없이 넘어가세요. 한쪽에서 고른 역할은 반대쪽 후보에서 빠집니다.':'등록된 역할 후보가 없어 역할 제한 없이 진행합니다.'}${stale?'\n등록 목록에서 빠진 기존 조건이 있어요. 다시 선택하거나 조건을 해제해주세요.':''}\n**수령 전 인증** · ${proof}\n-# 설정은 바로 저장됩니다. 그대로 두려면 다음을 누르세요.`,components);
   }
   async view(gid,a,eid,requestedStep=null,requestedSlot=null){
     const e=this.draft(gid,a,eid),saved=this.store.get('SELECT * FROM draft_steps WHERE event_id=?',eid);
     const remaining=this.store.get('SELECT slot FROM prizes WHERE event_id=? AND (secret IS NULL OR name IS NULL) ORDER BY slot LIMIT 1',eid)?.slot;
-    const step=requestedStep||saved?.step||(remaining?'conditions':'review');
+    let step=requestedStep||saved?.step||(remaining?'conditions':'review');
     if(!['conditions','verification','items','review'].includes(step))fail('진행 단계를 확인해주세요.');
+    // 이전 버전의 3단계(인증)는 참여 설정 화면에 합쳐졌습니다. 저장된 단계·이전 메시지의 버튼도 같은 화면으로 연결합니다.
+    if(step==='verification')step='conditions';
+    if(step==='conditions'&&saved?.template_id)step=remaining?'items':'review';
     if(step==='conditions')return this.conditions(gid,a,eid);
-    if(step==='verification'&&saved?.template_id)return this.view(gid,a,eid,'items');
+    const total=saved?.template_id?3:4;
     const slot=requestedSlot||remaining||saved?.slot||1;
     if(!Number.isInteger(slot)||slot<1||slot>e.winner_count)fail('상품 번호가 잘못되었어요.');
     this.save(eid,step,slot);
-    if(step==='verification')return payload(`**3/5 · 인증이 필요한가요?**\n${e.proof_required?e.proof_instructions:'수령 전 확인할 자료가 있으면 인증 필요를 선택하세요.'}`, [row(btn(`flow:noproof:${eid}`,'인증 없이 진행',ButtonStyle.Success),btn(`ui:proofsettings:${eid}`,'인증 필요')),row(btn(`flow:step:${eid}:conditions`,'이전',ButtonStyle.Secondary))]);
     if(step==='items'){
       const product=this.engine.product(e,slot,true),direct=product.direct,count=this.store.get('SELECT count(*) n FROM prizes WHERE event_id=? AND secret IS NOT NULL AND name IS NOT NULL',eid).n;
-      const registered=Boolean(this.store.get('SELECT secret IS NOT NULL filled FROM prizes WHERE event_id=? AND slot=?',eid,slot)?.filled);
-      const delivery=row(btn(`flow:mode:${eid}:${slot}:digital`,'이 상품 · 디지털',direct?ButtonStyle.Secondary:ButtonStyle.Success),btn(`flow:mode:${eid}:${slot}:direct`,'이 상품 · 실물·직접 전달',direct?ButtonStyle.Success:ButtonStyle.Secondary));
+      const registered=Boolean(this.store.get('SELECT secret IS NOT NULL filled FROM prizes WHERE event_id=? AND slot=?',eid,slot)?.filled),done=product.named&&registered;
       const nav=[];if(slot>1)nav.push(btn(`flow:step:${eid}:items:${slot-1}`,'이전 상품',ButtonStyle.Secondary));
-      if(registered&&slot<e.winner_count)nav.push(btn(`flow:step:${eid}:items:${slot+1}`,'다음 상품'));
+      if(done&&slot<e.winner_count)nav.push(btn(`flow:step:${eid}:items:${slot+1}`,'다음 상품',ButtonStyle.Secondary));
       if(count===e.winner_count)nav.push(btn(`flow:step:${eid}:review`,'최종 확인',ButtonStyle.Success));
-      const text=`**4/5 · 상품 등록 (${count}/${e.winner_count})**\n**${slot}번 상품: ${product.name}**\n상품명: ${product.publicName?'공개':product.revealAfterDelivery?'비공개 · 수령 완료 후 공개':'비공개 유지 (당첨자에게는 표시)'} · ${direct?'실물·직접 전달':'디지털 자동 전달'}\n${!product.named?'먼저 상품명을 입력하고 공개 여부를 선택해주세요.':direct?'주최자 연락 안내를 준비했습니다. 이름·주소·연락처는 주최자와 개인 DM으로 주고받아주세요.':registered?'이미 전달 내용을 등록한 상품입니다. 수정하면 이 상품의 내용만 교체합니다.':'실물로 선택하거나 디지털 상품 메시지·이미지를 입력하세요.'}\n상품 전달 원문은 관리자에게 표시되지 않습니다.`;
-      return payload(text,[row(btn(`flow:product:${eid}:${slot}`,product.named?'상품명·공개 설정 수정':'상품명·공개 설정 입력',ButtonStyle.Primary)),delivery,...(!direct?[row(btn(`flow:prize:${eid}:${slot}`,`${slot}번 디지털 상품 ${registered?'수정':'입력'}`,ButtonStyle.Success))]:[]),...(nav.length?[row(...nav)]:[]),row(btn(saved?.template_id?`flow:choose:${eid}:0`:`flow:step:${eid}:verification`,'이전 단계',ButtonStyle.Secondary),btn('ui:home','나중에 이어하기',ButtonStyle.Secondary))]);
+      const visibility=product.publicName?'상품명 공개':product.revealAfterDelivery?'상품명 비공개 · 수령 완료 후 공개':'상품명 비공개 (당첨자에게는 표시)';
+      const status=!product.named?'상품명·공개 설정·전달 방식·내용을 입력창 하나에서 등록해요.':direct?'실물·직접 전달 · 주최자 연락 안내를 준비했습니다. 이름·주소·연락처는 주최자와 개인 DM으로 주고받아주세요.':registered?'디지털 자동 전달 · 등록 완료. 다시 입력하면 이 상품만 바뀝니다.':'디지털 자동 전달 · **전달할 메시지나 이미지를 아직 등록하지 않았어요.**';
+      const text=`**${total-1}/${total} · 상품 등록 (${count}/${e.winner_count})**\n**${slot}번 상품${product.named?`: ${product.name}`:''}**${product.named?`\n${visibility}`:''}\n${status}\n-# 상품 전달 원문은 관리자에게 표시되지 않습니다.`;
+      return payload(text,[row(btn(`flow:product:${eid}:${slot}`,done?`${slot}번 상품 수정`:`${slot}번 상품 입력`,done?ButtonStyle.Secondary:ButtonStyle.Success)),...(nav.length?[row(...nav)]:[]),row(btn(saved?.template_id?`flow:choose:${eid}:0`:`flow:step:${eid}:conditions`,'이전 단계',ButtonStyle.Secondary),btn('ui:home','나중에 이어하기',ButtonStyle.Secondary))]);
     }
     const template=saved?.template_id?this.engine.template(saved.template_id,gid):null;
     const embed=new EmbedBuilder().setTitle(e.title).setDescription(e.description).setColor(0x18e979).addFields(
@@ -73,9 +82,9 @@ export class DraftFlow {
     embed.addFields(...roleConditionFields(e));
     if(e.proof_required)embed.addFields({name:'수령 전 인증 필요',value:e.proof_instructions});
     if(template)embed.addFields({name:'적용 템플릿',value:template.name});
-    return payload(`**5/5 · 최종 확인**\n신청 내용을 확인하고 **승인 요청**을 누르세요.\n-# 상품 전달 원문은 이 화면에 표시하지 않습니다.`,[
+    return payload(`**${total}/${total} · 최종 확인**\n신청 내용을 확인하고 **승인 요청**을 누르세요.\n-# 상품 전달 원문은 이 화면에 표시하지 않습니다.`,[
       row(btn(`ui:submit:${eid}`,'승인 요청',ButtonStyle.Success),btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`flow:step:${eid}:items:1`,'상품 수정',ButtonStyle.Secondary)),
-      row(btn(`flow:choose:${eid}:0`,'템플릿 변경',ButtonStyle.Secondary),...(!template?[btn(`flow:step:${eid}:conditions`,'조건·인증 수정',ButtonStyle.Secondary)]:[]),btn(`ui:cancel:${eid}`,'신청 취소',ButtonStyle.Danger)),
+      row(btn(`flow:choose:${eid}:0`,'템플릿 변경',ButtonStyle.Secondary),...(!template?[btn(`flow:step:${eid}:conditions`,'참여 설정 수정',ButtonStyle.Secondary)]:[]),btn(`ui:cancel:${eid}`,'신청 취소',ButtonStyle.Danger)),
     ],[embed]);
   }
   templateList(gid,a,page=0){
