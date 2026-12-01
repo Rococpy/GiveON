@@ -1,5 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType } from 'discord.js';
-import { statuses, time } from './discord-transport.js';
+import { statuses, deadline } from './discord-transport.js';
 import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { productNameLabel } from './delivery.js';
@@ -131,9 +131,9 @@ export function claimView(engine,guildId,actor,claimId,managerView=false) {
   let description=`## ${claim.status==='DELIVERED'&&engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}\n**${event.title}**\n\n${claim.slot}번 상품: **${engine.product(event,claim.slot,true).name}**\n당첨 번호: \`${claim.id}\``;
   const actions=[];
   if (!managerView) {
-    if (claim.status==='CLAIMABLE') { description+=`\n수령 기한: ${time(claim.claim_deadline)}`; actions.push(btn(`claim:${claimId}`,'수령',ButtonStyle.Success)); }
+    if (claim.status==='CLAIMABLE') { description+=`\n수령 기한: ${deadline(claim.claim_deadline)}`; actions.push(btn(`claim:${claimId}`,'수령',ButtonStyle.Success)); }
     if (claim.status==='SUBMITTING') {
-      description+=`\n제출 기한: ${time(claim.submit_deadline)}\n인증 안내: ${event.proof_instructions}`;
+      description+=`\n제출 기한: ${deadline(claim.submit_deadline)}\n인증 안내: ${event.proof_instructions}`;
       if (claim.feedback) description+=`\n보완 요청: ${engine.vault.open(claim.feedback,`feedback:${claimId}`).text}`;
       actions.push(btn(`ui:proofupload:${claimId}`,'인증 자료 제출',ButtonStyle.Success));
     }

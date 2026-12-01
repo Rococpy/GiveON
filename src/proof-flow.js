@@ -2,7 +2,7 @@ import { ButtonStyle, ChannelType, MessageFlags,EmbedBuilder } from 'discord.js'
 import { UserError } from './engine.js';
 import { readContent, files } from './media.js';
 import { btn, row, back, payload, contentModal, reasonModal } from './ui.js';
-import { statuses, time } from './discord-transport.js';
+import { statuses, deadline } from './discord-transport.js';
 
 const check=(ok,message)=>{if(!ok)throw new UserError(message);};
 const number=value=>/^\d+$/.test(value||'')?Number(value):NaN;
@@ -50,7 +50,7 @@ export class ProofFlow {
         value.content+=`\n제출 버전: ${claim.proof_version}`;
         value.embeds=[new EmbedBuilder().setColor(0x5865f2).setTitle('제출한 인증 자료').setDescription(content.text||'(이미지만 제출됨)')];value.files=files(content,'proof');
       }
-    } else if(claim.status==='SUBMITTING')value.content+=`\n보완 제출 대기 · 기한 ${time(claim.submit_deadline)}`;
+    } else if(claim.status==='SUBMITTING')value.content+=`\n보완 제출 대기 · 기한 ${deadline(claim.submit_deadline)}`;
     else if(claim.status==='DELIVERED')value.content+=`\n${direct?'주최자 연락 안내를 전달했습니다.':'상품 지급을 완료했습니다.'} 봇 DB의 상품·인증 원문을 삭제했습니다.`;
     actions.push(btn(`pstatus:${cid}`,'상태 확인',ButtonStyle.Secondary));value.components=[row(...actions)];
     if(inGuild)value.components.push(back());
@@ -60,7 +60,7 @@ export class ProofFlow {
     const {claim,event}=this.engine.claim(context.cid,context.guildId),actions=[];
     let text=`**${event.title} · 인증 제출**\n${claim.slot}번 상품: ${this.engine.product(event,claim.slot,true).name}\n당첨 번호: ${claim.id}\n상태: **${claim.status==='DELIVERED'&&this.engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}**`;
     if(claim.status==='SUBMITTING') {
-      text+=`\n제출 기한: ${time(claim.submit_deadline)}`;
+      text+=`\n제출 기한: ${deadline(claim.submit_deadline)}`;
       if(claim.feedback)text+=`\n보완 요청: ${this.engine.vault.open(claim.feedback,`feedback:${claim.id}`).text}`;
       if(claim.submit_deadline>this.engine.now())actions.push(btn(`ui:proofupload:${claim.id}:${claim.proof_version}`,'보완·인증 제출',ButtonStyle.Success));
     } else if(claim.status==='REVIEW')text+='\n주최자 검수를 기다리고 있어요.';

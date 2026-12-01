@@ -14,6 +14,7 @@ export const statuses = {
   DENIED: '당첨 종료', DELIVERY_FAILED: 'DM 실패·재시도 가능', DELIVERY_UNKNOWN: '전송 결과 확인 필요',
 };
 export const time = ms => `<t:${Math.floor(ms / 1000)}:R>`;
+export const deadline = ms => {const stamp=Math.floor(ms/1000);return `<t:${stamp}:D> <t:${stamp}:T> (${time(ms)})`;};
 const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
@@ -46,7 +47,7 @@ export class DiscordTransport {
       .addFields(
         { name: '주최자', value: `<@${event.owner_id}>`, inline: true },
         { name: '당첨 인원 / 참여자', value: `${event.winner_count}명 / ${entries}명`, inline: true },
-        { name: '진행 시간 / 수령 시간', value: eventTimesText(event)+(event.ends_at?`\n참여 마감 ${time(event.ends_at)}`:''), inline: false },
+        { name: '진행 시간 / 수령 시간', value: eventTimesText(event)+(event.ends_at?`\n참여 마감 ${deadline(event.ends_at)}`:''), inline: false },
         { name: '상품', value: productSummary(this.store,this.vault,event,{revealPrivate,limit:3}) },
       ).setFooter({ text: `GiveON · 이벤트 ${event.id}` });
     embed.addFields(...roleConditionFields(event));
@@ -61,7 +62,7 @@ export class DiscordTransport {
     const entries=this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n;
     const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event,8);
     const header=`## ${event.title}\n-# ${statuses[event.status]||event.status} · 주최자 <@${event.owner_id}>`;
-    const details=`**당첨 / 참여** ${event.winner_count}명 / ${entries}명\n**진행 / 수령** ${eventTimesText(event)}${event.ends_at?`\n**참여 마감** ${time(event.ends_at)}`:''}`;
+    const details=`**당첨 / 참여** ${event.winner_count}명 / ${entries}명\n**진행 / 수령** ${eventTimesText(event)}${event.ends_at?`\n**참여 마감** ${deadline(event.ends_at)}`:''}`;
     const products=`### 상품\n${productSummary(this.store,this.vault,event)}`;
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${clip(event.proof_instructions,650)}${event.proof_instructions.length>650?'\n전체 인증 안내는 상세 보기에서 확인하세요.':''}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ${event.id}`;
@@ -173,7 +174,7 @@ export class DiscordTransport {
           embed.setTitle('이벤트 취소').setDescription(`**${event.title}**\n취소자: ${action?.actor_id?`<@${action.actor_id}>`:'확인되지 않음'}\n\n${action?.action==='DRAFT_REPLACED'?'새 초안 작성으로 기존 초안이 취소됐어요.':'이벤트가 취소됐어요.'}\n**내 신청**에서 처리 상태를 확인할 수 있어요.`);break;
         }
         case 'hostStarted':
-          embed.setTitle('이벤트 진행 승인·게시 완료').setDescription(`**${event.title}**\n\n승인되어 참여를 받기 시작했어요.\n**참여 마감** ${time(event.ends_at)}`);break;
+          embed.setTitle('이벤트 진행 승인·게시 완료').setDescription(`**${event.title}**\n\n승인되어 참여를 받기 시작했어요.\n**참여 마감** ${deadline(event.ends_at)}`);break;
         case 'hostReceived': {
           const direct=isDirect(this.store,event.id,claim.slot);
           embed.setTitle(direct?'당첨자에게 연락 안내 완료':'당첨자 상품 수령 완료').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n당첨자: <@${claim.user_id}>${direct?'\n\n당첨자 프로필에서 개인 DM으로 연락해 실물 전달을 진행해주세요.\n이름·주소·연락처는 당첨자와 직접 주고받고 봇에 제출하지 마세요.\n이 안내는 배송·실물 수령 완료를 뜻하지 않습니다.':''}\n\n당첨 번호: \`${claim.id}\``);
@@ -199,7 +200,7 @@ export class DiscordTransport {
         case 'winner':
           content = `<@${claim.user_id}>`; users.push(claim.user_id);
           embed.setTitle('당첨을 축하해요!').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n${event.proof_required?'수령 버튼을 누른 뒤 **5분 안에 인증 자료**를 제출해주세요.':isDirect(this.store,event.id,claim.slot)?'수령 버튼을 누르면 주최자와 연락할 수 있도록 개인 DM으로 안내해요.':'수령 버튼을 누르면 개인 DM으로 상품을 보내드려요.'}\n\n당첨 번호: \`${claim.id}\``)
-            .addFields({name:'수령 기한',value:time(claim.claim_deadline||Date.now()+event.claim_ms),inline:true},{name:'전달 방식',value:isDirect(this.store,event.id,claim.slot)?'실물 · 주최자 연락':'디지털 · 개인 DM',inline:true});
+            .addFields({name:'수령 기한',value:deadline(claim.claim_deadline||Date.now()+event.claim_ms),inline:true},{name:'전달 방식',value:isDirect(this.store,event.id,claim.slot)?'실물 · 주최자 연락':'디지털 · 개인 DM',inline:true});
           components = [row(button(`claim:${claim.id}`, '수령', ButtonStyle.Success))];
           break;
         case 'proof':
@@ -208,7 +209,7 @@ export class DiscordTransport {
           break;
         case 'rework': {
           const feedback = claim.feedback ? this.vault.open(claim.feedback, `feedback:${claim.id}`).text : '자료를 보완해주세요.';
-          embed.setTitle('인증 보완 요청').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n\n**보완할 내용**\n${feedback}\n\n이 DM의 **보완 제출** 버튼으로 사진·메시지를 다시 제출해주세요.\n당첨 번호: \`${claim.id}\``).addFields({name:'재제출 기한 · 5분',value:time(claim.submit_deadline)});
+          embed.setTitle('인증 보완 요청').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n\n**보완할 내용**\n${feedback}\n\n이 DM의 **보완 제출** 버튼으로 사진·메시지를 다시 제출해주세요.\n당첨 번호: \`${claim.id}\``).addFields({name:'재제출 기한 · 5분',value:deadline(claim.submit_deadline)});
           components=[row(button(`ui:proofupload:${claim.id}:${claim.proof_version}`,'보완 제출',ButtonStyle.Success),button(`proofstatus:${claim.id}`,'상태 확인',ButtonStyle.Secondary))];
           break;
         }

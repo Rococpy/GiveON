@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ButtonStyle,MessageFlags } from 'discord.js';
-import { fixture,content,GUILD,HOST } from './helpers.js';
-import { DiscordTransport } from '../src/discord-transport.js';
+import { fixture,content,actor,GUILD,HOST } from './helpers.js';
+import { DiscordTransport,deadline } from '../src/discord-transport.js';
+import { claimView } from '../src/ui.js';
+import { ProofFlow } from '../src/proof-flow.js';
 import { messageColors } from '../src/message-format.js';
 
 function text(value){const node=value?.toJSON?value.toJSON():value;return [node.content||'',...(node.components||[]).map(text)].join('');}
@@ -23,7 +25,7 @@ test('최대 길이 공개 안내는 역할 알림과 재게시 식별자를 포
   const f=fixture(t),eid=await f.event({start:false,winners:6});
   for(let slot=1;slot<=6;slot++)f.engine.setProductInfo(GUILD,HOST,eid,slot,'상'.repeat(100),true);
   const roles=Array.from({length:20},(_,i)=>String(1000000000000000000000n+BigInt(i)));
-  const event={...f.store.event(eid),title:'제'.repeat(100),description:'설'.repeat(1800),proof_required:1,proof_instructions:'인'.repeat(1000),allow_roles:JSON.stringify(roles),deny_roles:JSON.stringify(roles),status:'RUNNING'};
+  const event={...f.store.event(eid),title:'제'.repeat(100),description:'설'.repeat(1800),proof_required:1,proof_instructions:'인'.repeat(1000),allow_roles:JSON.stringify(roles),deny_roles:JSON.stringify(roles),status:'RUNNING',ends_at:f.now()+60000};
   const body=new DiscordTransport({},f.store,f.encryption).publicEvent(event,roles),copy=body.components.map(text).join('');
   assert.ok(copy.length+'-# job:bump:'.length+eid.length+40<=4000);assert.match(copy,/수령 전 인증/);assert.match(copy,/외 1개/);
   assert.ok(body.components.at(-1).toJSON().components.length<40);
@@ -45,4 +47,15 @@ test('처리된 심사는 상태 색상과 완료 표시를 쓰고 빈 인증·�
   assert.equal(data.color,messageColors.ended);assert.match(data.title,/취소됨/);assert.equal(data.fields.some(f=>f.name==='인증 안내'),false);
   assert.deepEqual(body.components[0].toJSON().components.map(c=>c.custom_id),[`ui:manageevent:${eid}`]);
   assert.equal(transport.publicEvent({...f.store.event(eid),status:'COMPLETED'}).components.at(-1).toJSON().accent_color,messageColors.ended);
+});
+
+test('참여·수령·인증 기한은 같은 시각의 날짜·초 포함 시간·상대 시간을 함께 보여주고 저장 기한을 바꾸지 않는다',async t=>{
+  const f=fixture(t),user=actor(4),eid=await f.event({proof:true,participants:[user]}),transport=new DiscordTransport({},f.store,f.encryption),event=f.store.event(eid);
+  const check=(value,ms)=>{const stamp=Math.floor(ms/1000);for(const style of ['D','T','R'])assert.ok(value.includes(`<t:${stamp}:${style}>`));};
+  check(deadline(event.ends_at),event.ends_at);check(transport.publicEvent(event).components.map(text).join(''),event.ends_at);check(JSON.stringify(transport.eventEmbed(event)),event.ends_at);
+  f.advance(60001);await f.engine.tick();const [claim]=f.claims(eid),original=f.store.claim(claim.id).claim_deadline;
+  check(claimView(f.engine,GUILD,user,claim.id).content,original);assert.equal(f.store.claim(claim.id).claim_deadline,original);
+  await f.engine.startClaim(GUILD,user,claim.id);const submitting=f.store.claim(claim.id),context={guildId:GUILD,actor:user,cid:claim.id};
+  check(claimView(f.engine,GUILD,user,claim.id).content,submitting.submit_deadline);check(new ProofFlow(f.engine).winnerView(context).content,submitting.submit_deadline);
+  assert.equal(f.store.claim(claim.id).submit_deadline,submitting.submit_deadline);
 });
