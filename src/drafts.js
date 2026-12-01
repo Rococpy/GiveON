@@ -75,7 +75,7 @@ export class DraftFlow {
     if(template)embed.addFields({name:'적용 템플릿',value:template.name});
     return payload(`**5/5 · 최종 확인**\n신청 내용을 확인하고 **승인 요청**을 누르세요.\n-# 상품 전달 원문은 이 화면에 표시하지 않습니다.`,[
       row(btn(`ui:submit:${eid}`,'승인 요청',ButtonStyle.Success),btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`flow:step:${eid}:items:1`,'상품 수정',ButtonStyle.Secondary)),
-      row(btn(`flow:choose:${eid}:0`,'템플릿 변경',ButtonStyle.Secondary),...(!template?[btn(`flow:step:${eid}:conditions`,'조건·인증 수정',ButtonStyle.Secondary)]:[]),btn(`ui:products:${eid}:0`,'상품명 목록 확인',ButtonStyle.Secondary),btn(`ui:cancel:${eid}`,'신청 취소',ButtonStyle.Danger)),
+      row(btn(`flow:choose:${eid}:0`,'템플릿 변경',ButtonStyle.Secondary),...(!template?[btn(`flow:step:${eid}:conditions`,'조건·인증 수정',ButtonStyle.Secondary)]:[]),btn(`ui:cancel:${eid}`,'신청 취소',ButtonStyle.Danger)),
     ],[embed]);
   }
   templateList(gid,a,page=0){
