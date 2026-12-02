@@ -6,7 +6,7 @@ import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.
 import { applicationLimitsText } from './application-limits.js';
 import { productNameLabel } from './delivery.js';
 import { PARTICIPANTS_PER_PAGE } from './engine.js';
-import { clip,eventColor } from './message-format.js';
+import { eventColor } from './message-format.js';
 
 export const btn = (id,label,style=ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 export const row = (...components) => new ActionRowBuilder().addComponents(components);
@@ -112,22 +112,21 @@ export function listView(title,rows,page,prefix,optionPrefix,format) {
   nav.push(btn('ui:home','닫기',ButtonStyle.Secondary)); components.push(row(...nav));
   return payload(`**${title} · ${page+1}페이지**\n${shown.length ? '아래 목록에서 선택하세요.' : '표시할 항목이 없어요.'}`,components);
 }
-export function participantsView(event,people,names=[]) {
+// The list is always an ephemeral reply, so only the viewer receives it and nobody listed is notified.
+// Allowing the listed users makes Discord send their user objects with the message; with parse:[]
+// alone, clients that have not cached a member render the mention as "@알 수 없는 사용자".
+export function participantsView(event,people,viewerId=null) {
   const safe=value=>escapeMarkdown(String(value).replace(/[<>\r\n]/g,' '));
-  const lines=people.users.map((id,index)=>{
-    const number=people.page*PARTICIPANTS_PER_PAGE+index+1;
-    if(!/^\d{15,22}$/.test(id))return `${number}. 사용자 정보 확인 불가`;
-    const name=clip(names[index],64).replace(/[<>\r\n]/g,' ').trim();
-    const label=name?`@${safe(name).replace(/[\[\]]/g,'\\$&')}`:`사용자 ID ${id}`;
-    return `${number}. **${label}** · [프로필](https://discord.com/users/${id})`;
-  });
+  const valid=id=>/^\d{15,22}$/.test(id);
+  const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${valid(id)?`<@${id}>`:'사용자 정보 확인 불가'}`);
+  const resolved=[...new Set(people.users.filter(id=>valid(id)&&id!==viewerId))];
   const card=new ContainerBuilder().setAccentColor(eventColor(event.status))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**`))
     .addSeparatorComponents(new SeparatorBuilder())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')||'아직 참가자가 없어요.'))
     .addSeparatorComponents(new SeparatorBuilder())
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# 총 ${people.total}명 · ${people.page+1}/${people.pages}페이지`));
-  return {flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[]},components:[card,row(
+  return {flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[],users:resolved},components:[card,row(
     btn(`ui:participants:${event.id}:${people.page-1}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
     btn(`ui:participants:${event.id}:${people.page+1}`,'다음',ButtonStyle.Secondary).setDisabled(people.page+1>=people.pages),
     btn(`ui:participants:${event.id}:${people.page}`,'새로고침',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary),

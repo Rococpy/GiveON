@@ -41,7 +41,7 @@ export function handler(engine,transport) {
       v2Replies.add(i);
       const components=nativeCard?value.components:[new ContainerBuilder().setAccentColor(0xed4245).addTextDisplayComponents(new TextDisplayBuilder().setContent(value.content||'현재 상태를 다시 확인해주세요.')),...(value.components||[])];
       // A V2 reply cannot return to legacy content, including on pagination errors.
-      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[]}});
+      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:value.allowedMentions||{parse:[]}});
     }
     return i.editReply({content:'',embeds:[],components:[],attachments:[],allowedMentions:{parse:[]},...value});
   };
@@ -379,8 +379,7 @@ export function handler(engine,transport) {
       if (action==='eventclaims') return await claimsList(i,a,action,pageNumber(extra),arg);
       if(action==='participants'){
         const event=engine.visibleEvent(i.guildId,a,arg),people=engine.participants(i.guildId,a,arg,pageNumber(extra));
-        const names=await transport.participantNames(i.guildId,people.users);
-        return await respond(i,participantsView(event,people,names));
+        return await respond(i,participantsView(event,people,a.userId));
       }
       if(action==='products'||action==='manageproducts')return await respond(i,productsView(engine,i.guildId,a,arg,pageNumber(extra),action==='manageproducts'));
       if(action==='manageevent')return await renderEvent(i,a,arg,pageNumber(extra),true);

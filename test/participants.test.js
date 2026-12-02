@@ -20,21 +20,24 @@ const text=value=>{const node=value?.toJSON?value.toJSON():value;return [node.co
 test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 같은 메시지에서 페이지를 넘긴다',async t=>{
   const f=fixture(t),users=Array.from({length:32},(_,index)=>actor(index+10)),viewer=actor(999);f.add(viewer);
   const eid=await f.event({participants:users}),lookups=[];
-  f.transport.participantNames=async(gid,ids)=>{assert.equal(gid,GUILD);lookups.push(ids);return ids.map(id=>`서버 회원 ${users.findIndex(u=>u.userId===id)+1}`);};
+  // Names come from Discord through the mention itself; no member lookups per page.
+  f.transport.participantNames=async(gid,ids)=>{lookups.push(ids);return [];};
   const handle=handler(f.engine,f.transport),first=request(viewer,eid);await handle(first);
   assert.equal(first.flags,MessageFlags.Ephemeral);
   const view=first.replies[0],copy=text(view);assert.match(copy,/총 32명 · 1\/3페이지/);
   assert.equal(view.flags,MessageFlags.IsComponentsV2);assert.equal(view.content,null);assert.equal(view.components[0].toJSON().type,17);
   assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
   assert.equal(copy.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
-  assert.ok(copy.includes(`1. **@서버 회원 1** · [프로필](https://discord.com/users/${users[0].userId})\n`));
-  assert.ok(copy.includes(`15. **@서버 회원 15** · [프로필](https://discord.com/users/${users[14].userId})`));
+  assert.ok(copy.includes(`1. <@${users[0].userId}>\n`));assert.ok(copy.includes(`15. <@${users[14].userId}>`));
   assert.deepEqual(view.embeds,[]);assert.doesNotMatch(JSON.stringify(view),/상품 목록|이벤트 취소|상품-/);
-  assert.deepEqual(view.allowedMentions,{parse:[]});assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,false);
+  assert.deepEqual(view.allowedMentions,{parse:[],users:users.slice(0,15).map(u=>u.userId)});assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,false);
   const second=request(viewer,eid,1,true,true);await handle(second);assert.equal(second.updated,true);assert.equal(second.flags,undefined);
-  assert.match(text(second.replies[0]),/총 32명 · 2\/3페이지/);assert.match(text(second.replies[0]),/16\. \*\*@서버 회원 16\*\*/);assert.match(text(second.replies[0]),/30\. \*\*@서버 회원 30\*\*/);
-  const third=request(viewer,eid,2,true,true);await handle(third);assert.match(text(third.replies[0]),/31\. \*\*@서버 회원 31\*\*.*\n32\. \*\*@서버 회원 32\*\*/);assert.equal(buttons(third.replies[0])[1].disabled,true);
-  assert.deepEqual(lookups,[users.slice(0,15),users.slice(15,30),users.slice(30)].map(page=>page.map(user=>user.userId)));
+  assert.match(text(second.replies[0]),/총 32명 · 2\/3페이지/);assert.ok(text(second.replies[0]).includes(`16. <@${users[15].userId}>`));assert.ok(text(second.replies[0]).includes(`30. <@${users[29].userId}>`));
+  const third=request(viewer,eid,2,true,true);await handle(third);assert.ok(text(third.replies[0]).includes(`31. <@${users[30].userId}>\n32. <@${users[31].userId}>`));assert.equal(buttons(third.replies[0])[1].disabled,true);
+  assert.deepEqual(lookups,[]);
+  // The viewer is never in the allowed list, so listing themselves does not highlight the reply.
+  f.engine.join(GUILD,viewer,eid);const self=request(viewer,eid,2,true,true);await handle(self);
+  assert.ok(text(self.replies[0]).includes(`<@${viewer.userId}>`));assert.equal(self.replies[0].allowedMentions.users.includes(viewer.userId),false);
   const publicButtons=new DiscordTransport({},f.store,f.encryption).eventComponents(f.store.event(eid))[0].toJSON().components;
   assert.deepEqual(publicButtons.map(button=>button.label),['참여','참여 취소','참가자 목록']);assert.equal(publicButtons[2].custom_id,`ui:participants:${eid}:0`);
 });
@@ -79,15 +82,13 @@ test('참가자 이름은 선택 서버 닉네임을 우선하고 계정 이름�
   assert.deepEqual(await transport.participantNames(OTHER_GUILD,[uid]),['B서버 닉네임']);assert.deepEqual(fetched,[other,'missing']);
   assert.deepEqual(await transport.participantNames(GUILD,[]),[]);
 });
-test('목록은 검증한 사용자 프로필만 연결하며 이름을 조회할 수 없으면 사용자 ID를 표시한다',async t=>{
+test('목록은 검증한 사용자 ID만 멘션하고 그 사용자만 이름 표시용으로 허용한다',async t=>{
   const f=fixture(t),users=Array.from({length:15},(_,n)=>actor(n+10)),eid=await f.event({participants:users});
-  const view=participantsView({...f.store.event(eid),title:'*'.repeat(100)},f.engine.participants(GUILD,HOST,eid),users.map(()=>'*'.repeat(32)+'\n<@123>'));
-  assert.ok(text(view).length<4000);assert.doesNotMatch(text(view),/<@123>/);assert.match(text(view),/\\\*/);assert.equal([...text(view).matchAll(/https:\/\/discord\.com\/users\/\d{15,22}/g)].length,15);assert.deepEqual(view.allowedMentions,{parse:[]});
-  const [nick,missing]=users;
-  const escaped=participantsView(f.store.event(eid),{total:2,page:0,pages:1,users:[nick.userId,missing.userId]},['][이름]',null]);
-  assert.ok(text(escaped).includes(`**@\\]\\[이름\\]** · [프로필](https://discord.com/users/${nick.userId})`));
-  assert.ok(text(escaped).includes(`**사용자 ID ${missing.userId}** · [프로필](https://discord.com/users/${missing.userId})`));
-  assert.doesNotMatch(text(participantsView(f.store.event(eid),{total:1,page:0,pages:1,users:['<@123>']})),/<@123>/);
+  const view=participantsView({...f.store.event(eid),title:'*'.repeat(100)},f.engine.participants(GUILD,HOST,eid));
+  assert.ok(text(view).length<4000);assert.match(text(view),/\\\*/);assert.equal([...text(view).matchAll(/<@\d{15,22}>/g)].length,15);
+  assert.deepEqual(view.allowedMentions,{parse:[],users:users.map(u=>u.userId)});
+  const forged=participantsView(f.store.event(eid),{total:2,page:0,pages:1,users:['<@123>',users[0].userId]},users[0].userId);
+  assert.doesNotMatch(text(forged),/<@123>|<@<@/);assert.match(text(forged),/1\. 사용자 정보 확인 불가/);assert.deepEqual(forged.allowedMentions,{parse:[],users:[]});
   f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
   const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);
   assert.ok(buttons(internal).some(b=>b.custom_id===`ui:eventclaims:${eid}:0`));assert.ok(buttons(internal).some(b=>b.custom_id===`ui:participants:${eid}:0`));
