@@ -76,7 +76,7 @@ test('setting은 초기설정 게시 완료 후 지정 관리자에게만 비공
   const shortcut=allowed.replies[0].components[0].toJSON().components.find(b=>b.custom_id==='ui:roles:mention_roles');
   assert.equal(shortcut.label,'이벤트 알림 역할');
   const roles=request(MANAGER,shortcut.custom_id,{},'button',true);await f.handle(roles);
-  assert.match(roles.replies[0].content,/카드 위에 멘션/);
+  assert.match(roles.replies[0].content,/게시된 뒤 별도 메시지로 멘션/);
   assert.ok(roles.replies[0].components.some(r=>r.toJSON().components[0].custom_id==='ui:roleset:mention_roles'));
   const settings=request(MANAGER,'ui:roleset:mention_roles',{values:[ALLOW_ROLE]},'select',true);await f.handle(settings);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[ALLOW_ROLE]);

@@ -109,6 +109,43 @@ test('최신 재게시 후 참가·마감·상품을 유지하고 이전 글은 
   const winner={id:'winner:fake',kind:'winner'};f.store.run("INSERT INTO claims(id,event_id,slot,user_id,claim_deadline,created_at,delivery_nonce) VALUES (?,?,1,?,?,?,?)",'fake',eid,user.userId,f.now()+60000,f.now(),'nonce');await c.transport.sendNotification(winner,after,f.store.claim('fake'));assert.equal(c.sent.at(-1).reply.messageReference,after.public_message_id);
 });
 
+test('이벤트 게시 후 별도 역할 알림을 한 번만 보내고 전송 응답 유실·재게시에서 다시 멘션하지 않는다',async t=>{
+  const f=fixture(t),c=discord(f),eid=await f.event({start:false});
+  const role='100000000000030',alertId=`startAlert:${eid}`;
+  f.engine.setNotices(HOST,false);
+  f.engine.configure(GUILD,OWNER,'mention_roles',[role]);
+  f.engine.updateDraftDetails(GUILD,HOST,eid,{title:'테스트 상품',description:'테스트 설명',durationMinutes:5,claimMinutes:1,winners:1});
+  f.engine.submit(GUILD,HOST,eid);
+  await f.engine.processJobs();
+  f.engine.approveEvent(GUILD,MANAGER,eid);
+  await f.engine.processJobs();
+  const event=f.store.event(eid),card=c.history.get(event.public_message_id);
+  assert.equal(event.status,'RUNNING');
+  assert.deepEqual(card.allowedMentions,{parse:[],users:[],roles:[]});
+  assert.ok(c.sent.every(message=>!message.allowedMentions.roles?.length));
+  assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',alertId).status,'PENDING');
+
+  f.engine.configure(GUILD,OWNER,'event_channel','new-setting-channel');
+  c.unknown();
+  await f.engine.processJobs();
+  const alerts=()=>c.sent.filter(message=>message.allowedMentions.roles?.includes(role));
+  const [alert]=alerts();
+  assert.equal(alerts().length,1);
+  assert.deepEqual(alert.allowedMentions,{parse:[],roles:[role],users:[]});
+  assert.equal(alert.channelId,card.channelId);
+  assert.match(alert.content,new RegExp(`^<@&${role}>\\n.*${card.id}`));
+  assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',alertId).status,'UNKNOWN');
+  delete alert.nonce;
+  f.advance(60_001);
+  await f.engine.processJobs();
+  assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',alertId).status,'DONE');
+  f.engine.bumpEvents(GUILD,MANAGER);
+  await f.engine.processJobs();
+  await f.engine.processJobs();
+  assert.equal(alerts().length,1);
+  assert.ok(!c.fetched.includes('new-setting-channel'));
+});
+
 test('재게시 전송 결과 불명·재시작은 동일 nonce 글만 찾아 연결하고 다시 보내지 않는다',async t=>{
   const f=fixture(t),c=discord(f),{eid}=await pending(f,c);f.engine.approveEvent(GUILD,MANAGER,eid);await f.engine.tick();await f.engine.tick();const old=f.store.event(eid).public_message_id;
   f.engine.bumpEvents(GUILD,MANAGER);c.unknown();await f.engine.processJobs();assert.equal(f.store.get("SELECT status FROM jobs WHERE kind='bump'").status,'UNKNOWN');const sent=c.sent.length;

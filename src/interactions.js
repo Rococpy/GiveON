@@ -99,7 +99,7 @@ export function handler(engine,transport) {
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
     if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
-    const roleHint=key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':key==='mention_roles'?'\n이벤트가 시작될 때 카드 위에 멘션할 역할입니다. 모두 비우면(선택을 지운 뒤 **모두 비우기**) 시작 알림을 보내지 않습니다.':'';
+    const roleHint=key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':key==='mention_roles'?'\n이벤트가 게시된 뒤 별도 메시지로 멘션할 역할입니다. 모두 비우면(선택을 지운 뒤 **모두 비우기**) 시작 알림을 보내지 않습니다.':'';
     return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),

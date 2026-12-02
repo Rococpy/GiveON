@@ -61,6 +61,7 @@ function messageAttachments(message){
 }
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
+const startAlertLink = (guildId,channelId,messageId) => `[이벤트 보기](<https://discord.com/channels/${guildId}/${channelId}/${messageId}>)`;
 
 // Only the public original has the join/leave pair or the marked winner embed.
 // The same participant-list button also occurs in private menus and pagination.
@@ -136,8 +137,9 @@ export class DiscordTransport {
   }
   statistics(event){return {winners:event.winner_count,participants:Number(this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n),durationMs:event.duration_ms,claimMs:event.claim_ms};}
   publicEvent(event,notificationRoles=[],{image,stats=this.statistics(event)}={}) {
-    const alertRoles=new Set(notificationRoles.map(id=>`<@&${id}>`)),conditions=roleConditions(event);
-    const mentions=[...alertRoles].join(' ');
+    const configured=JSON.parse(this.store.get('SELECT mention_roles FROM guilds WHERE id=?',event.guild_id)?.mention_roles||'[]');
+    const alertRoles=new Set([...notificationRoles,...configured].map(id=>`<@&${id}>`));
+    const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event);
     const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
     const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
     const details=statsText(stats,this.stats.design);
@@ -259,7 +261,7 @@ export class DiscordTransport {
   async channelFor(job, event, claim) {
     if(job.kind==='proof')return job.id.includes(':host:')&&job.channel_id?job.channel_id:this.prepareDM(event.owner_id);
     if (job.channel_id) return job.channel_id;
-    if(job.kind==='bump')return this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?",event.id)?.channel_id;
+    if(['bump','startAlert'].includes(job.kind))return this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?",event.id)?.channel_id;
     if(HOST_NOTICE_KINDS.has(job.kind))return this.prepareDM(event.owner_id);
     const settings = this.store.guild(event.guild_id);
     if (['application', 'deliveryIssue', 'drawIssue'].includes(job.kind)) return settings.manager_channel;
@@ -318,7 +320,6 @@ export class DiscordTransport {
           });
         }
         case 'start': {
-          roles.push(...JSON.parse(this.store.guild(event.guild_id).mention_roles));
           sending = true;
           return await this.publicLock(event.id,async()=>{
             // A successfully posted message is the start of the event. The DB
@@ -335,6 +336,24 @@ export class DiscordTransport {
               const fallback=await this.eventMessage(publicState(),roles,{textOnly:true});
               return channel.send({...fallback.body,...options});
             }
+          });
+        }
+        case 'startAlert': {
+          const latest=this.store.event(event.id);
+          if(latest.status!=='RUNNING'||latest.ends_at<=Date.now())throw Object.assign(new Error('EVENT_ENDED'),{code:'EVENT_ENDED'});
+          const original=this.store.get("SELECT message_id FROM jobs WHERE id=? AND status='DONE'",`start:${event.id}`);
+          if(!original?.message_id)throw new Error('START_MESSAGE_UNCONFIRMED');
+          const selected=JSON.parse(this.store.guild(event.guild_id).mention_roles);
+          if(!selected.length)throw Object.assign(new Error('NOTICE_DISABLED'),{code:'NOTICE_DISABLED'});
+          const mentions=selected.map(id=>`<@&${id}>`).join(' ');
+          const link=startAlertLink(event.guild_id,channelId,original.message_id);
+          sending=true;
+          return await channel.send({
+            content:`${mentions}\n새 이벤트가 시작됐어요. ${link}`,
+            flags:MessageFlags.SuppressEmbeds,
+            allowedMentions:{parse:[],roles:selected,users:[]},
+            nonce:nonce(job.id),
+            enforceNonce:true,
           });
         }
         case 'winner':
@@ -375,14 +394,14 @@ export class DiscordTransport {
       return await channel.send({ content, embeds: [embed], components, allowedMentions: { parse: [], users, roles, ...(reply?{repliedUser:false}:{}) }, ...(reply?{reply}:{}), nonce: nonce(job.id), enforceNonce: true });
     } catch (error) { if (!sending) error.definite = true; throw markDefinite(error); }
   }
-  async findMessage(channelId, marker, since = 0, deliveryNonce = null,componentId=null) {
+  async findMessage(channelId, marker, since = 0, deliveryNonce = null,componentId=null,contentSuffix=null) {
     if (!channelId) return null;
     const channel = await this.client.channels.fetch(channelId);
     let before;
     for (let page = 0; page < 10; page++) {
       const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
       const found = messages.find(message => message.author.id === this.client.user.id &&
-        ((deliveryNonce && String(message.nonce) === deliveryNonce) || (componentId&&JSON.stringify((message.components||[]).map(c=>c.toJSON?c.toJSON():c)).includes(`"custom_id":"${componentId}"`)) || message.embeds.some(embed => embed.footer?.text === marker || embed.footer?.text?.endsWith(` · ${marker}`)) || (marker.startsWith('job:bump:')&&(message.components||[]).some(c=>(c.content||c.data?.content)===`-# ${marker}`))));
+        ((deliveryNonce && String(message.nonce) === deliveryNonce) || (contentSuffix&&message.content?.endsWith(contentSuffix)) || (componentId&&JSON.stringify((message.components||[]).map(c=>c.toJSON?c.toJSON():c)).includes(`"custom_id":"${componentId}"`)) || message.embeds?.some(embed => embed.footer?.text === marker || embed.footer?.text?.endsWith(` · ${marker}`)) || (marker.startsWith('job:bump:')&&(message.components||[]).some(c=>(c.content||c.data?.content)===`-# ${marker}`))));
       if (found) return found;
       if (!messages.size || messages.size < 100 || messages.last().createdTimestamp < since - 60_000) return null;
       before = messages.last().id;
@@ -392,6 +411,11 @@ export class DiscordTransport {
   findPrize(claim) { return this.findMessage(claim.dm_channel_id, `giveaway-delivery:${claim.id}`, claim.send_started, claim.delivery_nonce); }
   async findNotification(job, event, claim) {
     const channel=await this.channelFor(job,event,claim);
+    if(job.kind==='startAlert') {
+      const original=this.store.get("SELECT message_id FROM jobs WHERE id=? AND status='DONE'",`start:${event.id}`);
+      if(!original?.message_id)return null;
+      return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id),null,`\n새 이벤트가 시작됐어요. ${startAlertLink(event.guild_id,channel,original.message_id)}`);
+    }
     if(job.kind==='bump')return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id));
     if(job.kind==='proof')return this.findMessage(channel,`job:${job.id}`,job.created_at,null,`papprove:${claim.id}:${claim.proof_version}`);
     if(job.kind==='rework')return this.findMessage(channel,`job:${job.id}`,job.created_at,null,`ui:proofupload:${claim.id}:${claim.proof_version}`);

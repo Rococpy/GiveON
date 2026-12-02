@@ -823,6 +823,16 @@ export class Engine {
       const claim = ['winner','winnerDeadline','proof','rework','denied','expired','received','deliveryIssue','hostReceived'].includes(job.kind) ? this.store.claim(job.ref_id) : null;
       const event = this.store.event(claim?.event_id || job.ref_id);
       if (!event) continue;
+      if(job.kind==='startAlert') {
+        if(event.status==='STARTING') {
+          this.store.run('UPDATE jobs SET next_at=? WHERE id=?',this.now()+5000,job.id);
+          continue;
+        }
+        if(event.status!=='RUNNING'||event.ends_at<=this.now()) {
+          this.store.run("UPDATE jobs SET status='DONE',error_code='EVENT_ENDED' WHERE id=?",job.id);
+          continue;
+        }
+      }
       if(job.kind==='closed'&&!event.public_message_id){
         this.store.run("UPDATE jobs SET status='DONE',error_code='UNPUBLISHED_EVENT' WHERE id=?",job.id);continue;
       }
@@ -858,15 +868,24 @@ export class Engine {
           else this.store.run('UPDATE jobs SET next_at=? WHERE id=?', this.now() + 60_000, job.id);
           continue;
         }
-        if (job.kind === 'start') this.store.run('UPDATE events SET started_at=?,ends_at=? WHERE id=?', this.now(), this.now() + event.duration_ms, event.id);
-        this.store.run("UPDATE jobs SET status='SENDING' WHERE id=? AND status='PENDING'", job.id);
+        if(job.kind==='start') {
+          // Record that this attempt sends the role alert separately before posting the card.
+          // Recovering a pre-upgrade send must not enqueue a second role ping.
+          this.store.tx(()=>{
+            const now=this.now();
+            this.store.run('UPDATE events SET started_at=?,ends_at=? WHERE id=?',now,now+event.duration_ms,event.id);
+            this.store.run("UPDATE jobs SET status='SENDING' WHERE id=? AND status='PENDING'",job.id);
+            if(list(this.store.guild(event.guild_id).mention_roles).length)this.store.queue('startAlert',event.id,now);
+          });
+        }else this.store.run("UPDATE jobs SET status='SENDING' WHERE id=? AND status='PENDING'",job.id);
         const message = await this.transport.sendNotification(job, this.store.event(event.id), claim);
         this.guard();
         this.finishJob(job, message);
       } catch (error) {
         this.guard();
-        if(HOST_NOTICE_KINDS.has(job.kind)&&error.code==='NOTICE_DISABLED') {
-          this.store.run("UPDATE jobs SET status='DONE',error_code='NOTICE_DISABLED' WHERE id=?",job.id);continue;
+        const skippedNotice=error.code==='NOTICE_DISABLED'&&(HOST_NOTICE_KINDS.has(job.kind)||job.kind==='startAlert');
+        if(skippedNotice||(job.kind==='startAlert'&&error.code==='EVENT_ENDED')) {
+          this.store.run("UPDATE jobs SET status='DONE',error_code=? WHERE id=?",error.code,job.id);continue;
         }
         // A click on the posted message may have finished this job meanwhile (confirmPosted); keep it DONE.
         this.store.run("UPDATE jobs SET status=?,error_code=?,next_at=? WHERE id=? AND status<>'DONE'", job.status === 'UNKNOWN' ? 'UNKNOWN' : error.definite ? 'PENDING' : 'UNKNOWN', error.definite ? 'DISCORD_REJECTED' : 'RESULT_UNKNOWN', this.now() + 60_000, job.id);

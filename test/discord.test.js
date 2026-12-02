@@ -49,7 +49,7 @@ test('실제 알림 어댑터는 승인·공개 화면에 상품 원문을 넣�
   f.store.run("UPDATE events SET status='STARTING',ends_at=? WHERE id=?", Date.now() + 60_000, eid);
   await transport.sendNotification({ id: `start:${eid}`, kind: 'start', ref_id: eid }, f.store.event(eid));
   assert.equal(JSON.stringify(c.sent[1]).includes('DO-NOT-LEAK'), false);
-  assert.deepEqual(c.sent[1].allowedMentions, { parse: [], users: [], roles: ['100000000000030'] });
+  assert.deepEqual(c.sent[1].allowedMentions, { parse: [], users: [], roles: [] });
   assert.equal(c.sent[1].flags,MessageFlags.IsComponentsV2);
   assert.equal(c.sent[1].embeds,undefined);
   assert.equal(JSON.stringify(c.sent[1]).split(`<@${HOST.userId}>`).length-1,1);
@@ -88,7 +88,7 @@ test('공지 채널 첫 게시부터 참여 버튼이 켜지고 통계 첨부 �
   assert.match(i.replies[0].content,/참여했어요/);
 });
 
-test('자동 시작 알림은 카드 위에서만 표시하고 기존 카드 안 알림도 이동한다',async t=>{
+test('새 공개 카드는 자동 역할을 멘션하지 않고 기존 알림 카드는 그대로 갱신한다',async t=>{
   const f=fixture(t),c=clientFixture(),eid=await f.event({start:false});
   const transport=new DiscordTransport(c.client,f.store,f.encryption);
   t.after(()=>transport.stats.close());
@@ -106,11 +106,15 @@ test('자동 시작 알림은 카드 위에서만 표시하고 기존 카드 안
     assert.ok(inner.includes(`5레벨 이상 참여 가능\n<@&${manualRole}>`));
     assert.ok(inner.includes(`\`\`\`\n<@&${codeRole}>\n\`\`\``));
   };
-  checkLayout(c.sent[0]);
-  assert.deepEqual(c.sent[0].allowedMentions,{parse:[],users:[],roles:[bodyRole,codeRole,extraRole]});
+  assert.deepEqual(message.components.map(component=>component.type),[17]);
+  const inner=message.components[0].components.filter(component=>component.type===10).map(component=>component.content).join('\n');
+  assert.ok(inner.includes(`5레벨 이상 참여 가능\n<@&${manualRole}>`));
+  assert.ok(inner.includes(`\`\`\`\n<@&${codeRole}>\n\`\`\``));
+  assert.doesNotMatch(inner,new RegExp(`<@&${bodyRole}>|<@&${extraRole}>`));
+  assert.deepEqual(c.sent[0].allowedMentions,{parse:[],users:[],roles:[]});
   f.store.run("INSERT INTO jobs(id,kind,ref_id,status,created_at,channel_id) VALUES (?,'start',?,'DONE',?,'channel')",`start:${eid}`,eid,f.now());
   f.store.run("UPDATE events SET status='RUNNING',public_message_id=? WHERE id=?",message.id,eid);
-  const [previousAlert,previousCard]=message.components;
+  const [previousAlert,previousCard]=transport.publicEvent(f.store.event(eid),[bodyRole,codeRole,extraRole]).components.map(component=>component.toJSON());
   message.components=[{...previousCard,components:[previousAlert,...previousCard.components]}];
   f.engine.configure(GUILD,OWNER,'mention_roles',[]);
   await transport.updateEvent(f.store.event(eid),{textOnly:true});
