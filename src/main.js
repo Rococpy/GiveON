@@ -37,8 +37,12 @@ try {
   transport.panel = new PanelPublisher(client, store);
   engine = new Engine(store, encryption, transport, { owners: settings.owners, guard,publicUpdates:settings.publicUpdates });
   engine.recover();
-  client.on(Events.InteractionCreate, handler(engine, transport));
-  client.on(Events.MessageCreate,replyHandler(engine,transport,client));
+  // Handlers answer their own errors. Anything that still escapes is logged here instead of
+  // reaching discord.js captureRejections, which would report it as a connection error.
+  const logged = label => error => console.error(`[${label}] ${typeof error?.code==='number'?error.code:'INTERNAL_OR_NETWORK'}`);
+  const onInteraction = handler(engine, transport), onReply = replyHandler(engine,transport,client);
+  client.on(Events.InteractionCreate, interaction => onInteraction(interaction).catch(logged('상호작용 처리 실패')));
+  client.on(Events.MessageCreate, message => onReply(message).catch(logged('답장 명령 처리 실패')));
   client.on(Events.Error, () => console.error('Discord 연결 오류. 토큰·네트워크·권한을 확인해주세요.'));
   client.once(Events.ClientReady, async ready => {
     engine.startPublicUpdates();

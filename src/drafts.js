@@ -7,6 +7,8 @@ import { roleConditionFields,productSummary } from './message-format.js';
 const roles=value=>JSON.parse(value||'[]');
 const mention=value=>roles(value).map(id=>`<@&${id}>`).join(', ')||'없음';
 const fail=message=>{throw new UserError(message);};
+const CLEAR_LABELS={allow_roles:'참여 가능 역할',deny_roles:'참여 차단 역할'};
+const clearNotice=kind=>`선택을 모두 지워서 **${CLEAR_LABELS[kind]}**을 바꾸지 않았어요. 다른 역할을 고르거나, 정말 비우려면 **${CLEAR_LABELS[kind]} 비우기**를 눌러주세요.`;
 
 export class DraftFlow {
   constructor(engine,transport){Object.assign(this,{engine,transport,store:engine.store});}
@@ -30,7 +32,7 @@ export class DraftFlow {
     buttons.push(btn('ui:home','닫기',ButtonStyle.Secondary));components.push(row(...buttons));
     return payload(`${replace?'**기존 초안 취소 후 새로 만들기**\n새 신청을 제출할 때 기존 초안과 상품 내용을 정리합니다. 입력을 닫거나 신청 제한에 걸리면 기존 초안을 유지해요.\n\n':''}**어떤 안내로 신청할까요?**\n${templates.length?'템플릿을 고르면 안내 문구·참여 역할·차단 역할·인증이 한 번에 적용됩니다. 이벤트명·시간·인원은 직접 입력합니다.':'등록된 사전 템플릿이 없어요. 직접 설정으로 신청할 수 있습니다. 관리자는 템플릿 메뉴에서 미리 등록할 수 있어요.'}\n서버 시간 범위: ${timeLimitsText(this.engine.timeLimits(gid))}`,components);
   }
-  async conditions(gid,a,eid){
+  async conditions(gid,a,eid,clearing=null){
     const e=this.engine.event(eid,gid);if(e.status!=='DRAFT'||(e.owner_id!==a.userId&&!this.engine.manager(gid,a)))fail('참여 조건을 설정할 권한이 없어요.');
     if(this.store.get('SELECT template_id FROM draft_steps WHERE event_id=?',eid)?.template_id)return this.view(gid,a,eid,'review');
     const options=await this.transport.roles(gid,roles(this.store.guild(gid).condition_roles));
@@ -46,9 +48,10 @@ export class DraftFlow {
       components.push(row(btn(`flow:details:${eid}`,'기본 정보 수정',ButtonStyle.Secondary),btn(`ui:conditionclear:${eid}`,'조건 해제',ButtonStyle.Secondary),btn('ui:home','나중에 이어하기',ButtonStyle.Secondary)));
     }
     else components.push(row(btn(`ui:conditionclear:${eid}`,'조건 해제',ButtonStyle.Secondary),btn(`ui:event:${eid}`,'돌아가기',ButtonStyle.Secondary)));
+    if(clearing)components.at(-1).addComponents(btn(`ui:conditionempty:${eid}:${clearing}`,`${CLEAR_LABELS[clearing]} 비우기`,ButtonStyle.Danger));
     const stale=[...allowed,...denied].some(id=>!options.some(r=>r.id===id));
     const proof=e.proof_required?`필요 · ${e.proof_instructions.length>200?`${e.proof_instructions.slice(0,200)}…`:e.proof_instructions}`:'없음 · 당첨자가 바로 수령';
-    return payload(`**2/4 · 참여 설정**\n**참여 조건** · ${options.length?'필요한 역할을 고르거나 제한 없이 넘어가세요. 한쪽에서 고른 역할은 반대쪽 후보에서 빠집니다.':'등록된 역할 후보가 없어 역할 제한 없이 진행합니다.'}${stale?'\n등록 목록에서 빠진 기존 조건이 있어요. 다시 선택하거나 조건을 해제해주세요.':''}\n**수령 전 인증** · ${proof}\n-# 설정은 바로 저장됩니다. 그대로 두려면 다음을 누르세요.`,components);
+    return payload(`${clearing?`${clearNotice(clearing)}\n\n`:''}**2/4 · 참여 설정**\n**참여 조건** · ${options.length?'필요한 역할을 고르거나 제한 없이 넘어가세요. 한쪽에서 고른 역할은 반대쪽 후보에서 빠집니다.':'등록된 역할 후보가 없어 역할 제한 없이 진행합니다.'}${stale?'\n등록 목록에서 빠진 기존 조건이 있어요. 다시 선택하거나 조건을 해제해주세요.':''}\n**수령 전 인증** · ${proof}\n-# 설정은 바로 저장됩니다. 그대로 두려면 다음을 누르세요.`,components);
   }
   async view(gid,a,eid,requestedStep=null,requestedSlot=null){
     const e=this.draft(gid,a,eid),saved=this.store.get('SELECT * FROM draft_steps WHERE event_id=?',eid);
@@ -93,7 +96,7 @@ export class DraftFlow {
     const view=listView('안내 템플릿',records,page,'tpl:list','tpl:edit',t=>t.enabled?'사용 중':'준비·중지');
     view.components.unshift(row(btn('tpl:new','새 템플릿',ButtonStyle.Success),btn('ui:admin','관리자로',ButtonStyle.Secondary)));return view;
   }
-  async templateView(gid,a,tid){
+  async templateView(gid,a,tid,clearing=null){
     this.engine.requireManager(gid,a);const t=this.engine.template(tid,gid);
     const options=await this.transport.roles(gid,roles(this.store.guild(gid).condition_roles));
     const allowed=roles(t.allow_roles),denied=roles(t.deny_roles),blocked=roles(this.store.guild(gid).blocked_roles);
@@ -102,8 +105,8 @@ export class DraftFlow {
     if(permitted.length)components.push(conditionMenu(`tpl:roles:${tid}:allow_roles`,'참여 가능 역할',permitted,allowed));
     if(forbidden.length)components.push(conditionMenu(`tpl:roles:${tid}:deny_roles`,'참여 차단 역할',forbidden,denied));
     components.push(row(btn(`tpl:meta:${tid}`,'문구·이름 수정'),btn(`tpl:proof:${tid}`,'인증 설정'),btn(`tpl:toggle:${tid}`,t.enabled?'사용 중지':'사용 시작',t.enabled?ButtonStyle.Secondary:ButtonStyle.Success)));
-    components.push(row(btn(`tpl:clear:${tid}`,'역할 조건 해제',ButtonStyle.Secondary),btn('tpl:list:0','목록으로',ButtonStyle.Secondary)));
+    components.push(row(btn(`tpl:clear:${tid}`,'역할 조건 해제',ButtonStyle.Secondary),btn('tpl:list:0','목록으로',ButtonStyle.Secondary),...(clearing?[btn(`tpl:rolesempty:${tid}:${clearing}`,`${CLEAR_LABELS[clearing]} 비우기`,ButtonStyle.Danger)]:[])));
     const embed=new EmbedBuilder().setTitle(t.name).setDescription(t.description).setColor(0x5865f2).addFields({name:'참여 가능',value:mention(t.allow_roles)},{name:'참여 차단',value:mention(t.deny_roles)},{name:'인증',value:t.proof_required?t.proof_instructions:'없음'});
-    return payload(`**템플릿 ${t.enabled?'사용 중':'준비·중지'}**\n문구·역할·인증만 저장합니다. 시간·인원·상품 전달 내용은 저장하지 않습니다.`,components,[embed]);
+    return payload(`${clearing?`${clearNotice(clearing)}\n\n`:''}**템플릿 ${t.enabled?'사용 중':'준비·중지'}**\n문구·역할·인증만 저장합니다. 시간·인원·상품 전달 내용은 저장하지 않습니다.`,components,[embed]);
   }
 }

@@ -770,6 +770,19 @@ export class Engine {
     });
     return {queued,pending};
   }
+  // A button click on a bot message proves the public event card or winner notice was posted.
+  // When the send result was lost (job SENDING/UNKNOWN), finish the job from that message
+  // instead of leaving the visible card's buttons blocked until the history search succeeds.
+  confirmPosted(guildId,kind,refId,message) {
+    if(!['start','winner'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
+    this.guard();
+    const job=this.store.get("SELECT * FROM jobs WHERE id=? AND kind=? AND status IN ('SENDING','UNKNOWN')",`${kind}:${refId}`,kind);
+    if(!job)return false;
+    if(kind==='start'){const event=this.store.event(refId);if(event?.guild_id!==guildId||event.status!=='STARTING')return false;}
+    else {const claim=this.store.claim(refId),event=claim&&this.store.event(claim.event_id);if(event?.guild_id!==guildId||claim.status!=='ANNOUNCING')return false;}
+    this.finishJob(job,{id:message.id,channelId:message.channelId});
+    return true;
+  }
   finishJob(job, message) {
     this.store.tx(() => {
       this.store.run("UPDATE jobs SET status='DONE',message_id=?,channel_id=?,error_code=NULL WHERE id=?", message.id, message.channelId, job.id);
@@ -846,7 +859,8 @@ export class Engine {
         if(HOST_NOTICE_KINDS.has(job.kind)&&error.code==='NOTICE_DISABLED') {
           this.store.run("UPDATE jobs SET status='DONE',error_code='NOTICE_DISABLED' WHERE id=?",job.id);continue;
         }
-        this.store.run('UPDATE jobs SET status=?,error_code=?,next_at=? WHERE id=?', job.status === 'UNKNOWN' ? 'UNKNOWN' : error.definite ? 'PENDING' : 'UNKNOWN', error.definite ? 'DISCORD_REJECTED' : 'RESULT_UNKNOWN', this.now() + 60_000, job.id);
+        // A click on the posted message may have finished this job meanwhile (confirmPosted); keep it DONE.
+        this.store.run("UPDATE jobs SET status=?,error_code=?,next_at=? WHERE id=? AND status<>'DONE'", job.status === 'UNKNOWN' ? 'UNKNOWN' : error.definite ? 'PENDING' : 'UNKNOWN', error.definite ? 'DISCORD_REJECTED' : 'RESULT_UNKNOWN', this.now() + 60_000, job.id);
       }
     }
   }

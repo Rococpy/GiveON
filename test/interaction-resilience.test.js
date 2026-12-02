@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PermissionFlagsBits } from 'discord.js';
+import { fixture,actor,interaction,GUILD,HOST,MANAGER,MANAGER_ROLE,ALLOW_ROLE,DENY_ROLE } from './helpers.js';
+import { handler } from '../src/interactions.js';
+
+const BOT='900000000000000001',MESSAGE='900000000000000101',CHANNEL='100000000000020';
+const flat=value=>JSON.stringify((value.components||[]).map(c=>c.toJSON?c.toJSON():c));
+// A click on a message the bot posted, as discord.js delivers it.
+const onBotMessage=i=>Object.assign(i,{client:{user:{id:BOT}},message:{id:MESSAGE,channelId:CHANNEL,author:{id:BOT}}});
+
+function setup(t){
+  const f=fixture(t);f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE,DENY_ROLE]);
+  let lookups=0;const member=f.transport.member.bind(f.transport);f.transport.member=async(...args)=>{lookups++;return member(...args);};
+  return {...f,handle:handler(f.engine,f.transport),lookups:()=>lookups};
+}
+async function unknownStart(f){
+  // The card was posted but the send result was lost, and the history search cannot find it.
+  f.transport.notifyBehavior='unknown';f.transport.findNotification=async()=>null;
+  const eid=await f.event({start:false});f.engine.submit(GUILD,HOST,eid);await f.engine.tick();
+  f.engine.approveEvent(GUILD,MANAGER,eid);await f.engine.tick();f.transport.notifyBehavior='success';
+  return eid;
+}
+
+test('게시 결과가 불명확해도 공개 카드의 참여 버튼을 누르면 그 메시지로 게시를 확정하고 바로 참여한다',async t=>{
+  const f=setup(t),eid=await unknownStart(f),user=actor(30);f.add(user);
+  assert.equal(f.store.event(eid).status,'STARTING');assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'UNKNOWN');
+  const plain=interaction(user,`join:${eid}`);await f.handle(plain);assert.match(plain.replies.at(-1).content,/게시를 마무리/);
+  const click=onBotMessage(interaction(user,`join:${eid}`));await f.handle(click);
+  assert.match(click.replies.at(-1).content,/참여했어요/);
+  const event=f.store.event(eid);assert.equal(event.status,'RUNNING');assert.equal(event.public_message_id,MESSAGE);
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'DONE');
+});
+
+test('전송이 아직 끝나지 않은 카드를 누르면 확정하고, 뒤늦은 전송 타임아웃이 확정을 되돌리지 않는다',async t=>{
+  const f=setup(t),user=actor(35);f.add(user);
+  const eid=await f.event({start:false});f.engine.submit(GUILD,HOST,eid);await f.engine.tick();f.engine.approveEvent(GUILD,MANAGER,eid);
+  let fail;const send=f.transport.sendNotification.bind(f.transport);
+  f.transport.sendNotification=async job=>job.kind==='start'?new Promise((_,reject)=>{fail=reject;}):send(job);
+  const ticking=f.engine.tick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'SENDING');
+  const click=onBotMessage(interaction(user,`join:${eid}`));await f.handle(click);assert.match(click.replies.at(-1).content,/참여했어요/);
+  fail(new Error('timeout after send'));await ticking;
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'DONE');assert.equal(f.store.event(eid).status,'RUNNING');
+});
+
+test('다른 사람이 보낸 메시지나 다른 서버의 클릭으로는 게시를 확정하지 않는다',async t=>{
+  const f=setup(t),eid=await unknownStart(f),user=actor(31);f.add(user);
+  const forged=Object.assign(interaction(user,`join:${eid}`),{client:{user:{id:BOT}},message:{id:MESSAGE,channelId:CHANNEL,author:{id:user.userId}}});
+  await f.handle(forged);assert.equal(f.store.event(eid).status,'STARTING');
+  assert.equal(f.engine.confirmPosted('200000000000000',`start`,eid,{id:MESSAGE,channelId:CHANNEL}),false);
+  assert.equal(f.engine.confirmPosted(GUILD,'closed',eid,{id:MESSAGE,channelId:CHANNEL}),false);
+  assert.equal(f.store.event(eid).status,'STARTING');
+});
+
+test('당첨 안내 전송 결과가 불명확해도 수령 버튼을 누르면 그 안내로 확정하고 수령을 진행한다',async t=>{
+  const f=setup(t),winner=actor(32),eid=await f.event({participants:[winner]});
+  f.transport.notifyBehavior='unknown';f.transport.findNotification=async()=>null;f.advance(60001);await f.engine.tick();f.transport.notifyBehavior='success';
+  const [claim]=f.claims(eid);assert.equal(claim.status,'ANNOUNCING');
+  const click=onBotMessage(interaction(winner,`claim:${claim.id}`));await f.handle(click);
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`winner:${claim.id}`).status,'DONE');
+  assert.equal(f.store.claim(claim.id).status,'DELIVERED');
+});
+
+test('입력창을 여는 버튼은 상호작용에 담긴 멤버 정보로 바로 열고, 제출할 때 다시 조회한다',async t=>{
+  const f=setup(t),eid=await f.event({start:false});
+  const open=Object.assign(interaction(HOST,`flow:product:${eid}:1`),{member:{roles:[]},memberPermissions:{has:()=>false}});
+  await f.handle(open);assert.equal(open.modal.toJSON().custom_id,`form:product:${eid}:1`);assert.equal(f.lookups(),0);
+  const manager=Object.assign(interaction(MANAGER,'tpl:new'),{member:{roles:[MANAGER_ROLE]},memberPermissions:{has:()=>false}});
+  await f.handle(manager);assert.equal(manager.modal.toJSON().custom_id,'form:templatenew');assert.equal(f.lookups(),0);
+  // Roles and permissions in the interaction still decide: no manager role, no modal.
+  const stranger=Object.assign(interaction(actor(33),'tpl:new'),{member:{roles:[]},memberPermissions:{has:()=>false}});
+  f.add(actor(33));await f.handle(stranger);assert.equal(stranger.modal,undefined);assert.match(stranger.replies.at(-1).content,/관리/);
+  const admin=Object.assign(interaction(actor(36),'tpl:new'),{member:{roles:[]},memberPermissions:{has:flag=>flag===PermissionFlagsBits.ManageGuild}});
+  await f.handle(admin);assert.equal(admin.modal.toJSON().custom_id,'form:templatenew');
+  const submit=interaction(HOST,`form:product:${eid}:1`,{name:'상품',visibility:'public',delivery:'digital',text:'X'},'modal');await f.handle(submit);assert.equal(f.lookups(),1);
+});
+
+test('설정의 역할 선택을 모두 지워도 바로 저장하지 않고, 모두 비우기를 눌러야 비운다',async t=>{
+  const f=setup(t);f.engine.configure(GUILD,MANAGER,'mention_roles',[ALLOW_ROLE]);
+  const cleared=interaction(MANAGER,'ui:roleset:mention_roles',{values:[]},'select');await f.handle(cleared);
+  assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[ALLOW_ROLE]);
+  assert.match(cleared.replies.at(-1).content,/바꾸지 않았어요/);assert.ok(flat(cleared.replies.at(-1)).includes('ui:roleclear:mention_roles'));
+  const picked=interaction(MANAGER,'ui:roleset:mention_roles',{values:[DENY_ROLE]},'select');await f.handle(picked);
+  assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[DENY_ROLE]);
+  const confirm=interaction(MANAGER,'ui:roleclear:mention_roles');await f.handle(confirm);
+  assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[]);assert.match(confirm.replies.at(-1).content,/모두 비웠어요/);
+  const denied=interaction(MANAGER,'ui:roleclear:manager_roles');await f.handle(denied);
+  assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[MANAGER_ROLE]);
+  // Nothing to keep: an empty selection simply saves.
+  const empty=interaction(MANAGER,'ui:roleset:blocked_roles',{values:[]},'select');await f.handle(empty);assert.doesNotMatch(empty.replies.at(-1).content,/바꾸지 않았어요/);
+});
+
+test('신청 참여 조건과 템플릿 역할도 모두 지우면 기존 선택을 유지하고 비우기 확인을 받는다',async t=>{
+  const f=setup(t),eid=await f.event({start:false});f.engine.replaceConditions(GUILD,HOST,eid,'allow_roles',[ALLOW_ROLE]);
+  const cleared=interaction(HOST,`ui:condition:${eid}:allow_roles`,{values:[]},'select');await f.handle(cleared);
+  assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[ALLOW_ROLE]);assert.match(cleared.replies.at(-1).content,/참여 가능 역할\*\*을 바꾸지 않았어요/);
+  assert.ok(flat(cleared.replies.at(-1)).includes(`ui:conditionempty:${eid}:allow_roles`));
+  const confirm=interaction(HOST,`ui:conditionempty:${eid}:allow_roles`);await f.handle(confirm);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
+  const other=interaction(actor(34),`ui:conditionempty:${eid}:allow_roles`);f.add(actor(34));f.engine.replaceConditions(GUILD,HOST,eid,'deny_roles',[DENY_ROLE]);
+  await f.handle(Object.assign(other,{customId:`ui:conditionempty:${eid}:deny_roles`}));assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);
+
+  const tid=f.engine.createTemplate(GUILD,MANAGER,'기본','문구');f.engine.updateTemplate(GUILD,MANAGER,tid,{deny_roles:[DENY_ROLE]});
+  const tpl=interaction(MANAGER,`tpl:roles:${tid}:deny_roles`,{values:[]},'select');await f.handle(tpl);
+  assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[DENY_ROLE]);assert.ok(flat(tpl.replies.at(-1)).includes(`tpl:rolesempty:${tid}:deny_roles`));
+  const tplConfirm=interaction(MANAGER,`tpl:rolesempty:${tid}:deny_roles`);await f.handle(tplConfirm);assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[]);
+});
+
+test('Discord가 응답 편집을 거부해도 오류를 삼키지 않고 안내 메시지로 다시 응답한다',async t=>{
+  const f=setup(t),i=interaction(HOST,'ui:mine:0');let failed=false;
+  const edit=i.editReply.bind(i);i.editReply=async value=>{if(!failed){failed=true;throw Object.assign(new Error('Invalid Form Body'),{code:50035});}return edit(value);};
+  const errors=[];const log=console.error;console.error=message=>errors.push(message);
+  try{await f.handle(i);}finally{console.error=log;}
+  assert.equal(failed,true);assert.match(i.replies.at(-1).content,/처리 중 오류/);assert.match(errors.join('\n'),/50035/);
+});
