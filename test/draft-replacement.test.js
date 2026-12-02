@@ -54,11 +54,11 @@ test('미게시 초안·승인 대기를 취소하면 공개 종료 알림을 �
   for(const id of [one,two]){f.engine.cancel(GUILD,HOST,id);assert.equal(f.store.get("SELECT id FROM jobs WHERE kind='closed' AND ref_id=?",id),undefined);f.store.queue('closed',id,f.now());}
   f.store.run("UPDATE jobs SET status='UNKNOWN' WHERE kind='closed' AND ref_id=?",one);await f.engine.processJobs();
   for(const id of [one,two]){assert.equal(f.notifications.has(`closed:${id}`),false);assert.equal(f.store.get("SELECT error_code FROM jobs WHERE kind='closed' AND ref_id=?",id).error_code,'UNPUBLISHED_EVENT');}
-  const published=await f.event();f.engine.cancel(GUILD,HOST,published);await f.engine.processJobs();assert.equal(f.notifications.has(`closed:${published}`),true);
+  const published=await f.event();f.engine.stopEvent(GUILD,MANAGER,published);await f.engine.processJobs();assert.equal(f.notifications.has(`closed:${published}`),true);
 });
 
 test('게시 응답이 불명인 상태에서 취소해도 실제 원본을 찾은 후에만 종료 안내를 보낸다',async t=>{
   const f=fixture(t),eid=await f.event({start:false});f.engine.submit(GUILD,HOST,eid);await f.engine.tick();f.engine.approveEvent(GUILD,MANAGER,eid);f.transport.notifyBehavior='unknown';await f.engine.processJobs();
-  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'UNKNOWN');f.engine.cancel(GUILD,HOST,eid);assert.equal(f.store.get("SELECT id FROM jobs WHERE kind='closed' AND ref_id=?",eid),undefined);
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'UNKNOWN');assert.throws(()=>f.engine.cancel(GUILD,HOST,eid),/시작된 이벤트/);f.engine.stopEvent(GUILD,MANAGER,eid);assert.equal(f.store.get("SELECT id FROM jobs WHERE kind='closed' AND ref_id=?",eid),undefined);
   f.advance(60000);f.transport.notifyBehavior='success';await f.engine.processJobs();assert.ok(f.store.event(eid).public_message_id);await f.engine.processJobs();assert.equal(f.notifications.has(`closed:${eid}`),true);
 });

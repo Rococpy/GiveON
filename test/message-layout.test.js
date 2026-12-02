@@ -17,7 +17,7 @@ test('공개 카드는 빈 조건을 숨기고 상품별 종류와 다음 행동
   assert.match(copy,/1번 · 비공개 상품.*디지털/);assert.match(copy,/2번 · 상품 2.*실물/);assert.doesNotMatch(copy,/PRIVATE-NAME|SECRET-COUPON|참여 차단: 없음|참여 가능: 없음/);
   assert.equal(copy.split(`<@${HOST.userId}>`).length-1,1);
   const actions=body.components.at(-1).toJSON().components.at(-1).components;
-  assert.deepEqual(actions.map(c=>c.custom_id),[`join:${eid}`,`leave:${eid}`,`ui:event:${eid}`]);
+  assert.deepEqual(actions.map(c=>c.custom_id),[`join:${eid}`,`leave:${eid}`,`ui:participants:${eid}:0`]);
   assert.deepEqual(actions.map(c=>c.style),[ButtonStyle.Success,ButtonStyle.Secondary,ButtonStyle.Secondary]);
 });
 

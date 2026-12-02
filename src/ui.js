@@ -1,8 +1,10 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType, escapeMarkdown } from 'discord.js';
 import { statuses, deadline } from './discord-transport.js';
 import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { productNameLabel } from './delivery.js';
+import { PARTICIPANTS_PER_PAGE } from './engine.js';
+import { clip } from './message-format.js';
 
 export const btn = (id,label,style=ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 export const row = (...components) => new ActionRowBuilder().addComponents(components);
@@ -103,9 +105,18 @@ export function listView(title,rows,page,prefix,optionPrefix,format) {
   nav.push(btn('ui:home','닫기',ButtonStyle.Secondary)); components.push(row(...nav));
   return payload(`**${title} · ${page+1}페이지**\n${shown.length ? '아래 목록에서 선택하세요.' : '표시할 항목이 없어요.'}`,components);
 }
+export function participantsView(event,people,names) {
+  const safe=value=>escapeMarkdown(String(value).replace(/[<>\r\n]/g,' '));
+  const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${safe(clip(names[index]||'알 수 없는 사용자',32))}`);
+  return payload(`**참가자 목록 · ${safe(event.title)}**\n총 ${people.total}명 · ${people.page+1}/${people.pages}페이지\n\n${lines.join('\n')||'아직 참가자가 없어요.'}`,[row(
+    btn(`ui:participants:${event.id}:${Math.max(0,people.page-1)}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
+    btn(`ui:participants:${event.id}:${people.page+1}`,'다음',ButtonStyle.Secondary).setDisabled(people.page+1>=people.pages),
+    btn(`ui:participants:${event.id}:${people.page}`,'새로고침',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary),
+  )]);
+}
 export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=false) {
   if(manage)engine.requireManager(guildId,actor);
-  const event=engine.visibleEvent(guildId,actor,eventId), own=event.owner_id===actor.userId,isManager=engine.manager(guildId,actor), manager=manage&&isManager,eventPrefix=manage?'manageevent':'event';
+  const event=engine.visibleEvent(guildId,actor,eventId), own=event.owner_id===actor.userId,isManager=engine.manager(guildId,actor), manager=manage&&isManager;
   const components=[];
   const count=engine.store.get('SELECT count(*) n FROM prizes WHERE event_id=? AND secret IS NOT NULL',eventId).n;
   if (own && event.status==='DRAFT') components.push(row(
@@ -117,19 +128,10 @@ export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=f
   const management=[];
   if(!manage&&event.status==='PENDING')management.push(btn(`ui:event:${eventId}`,'상태 새로고침',ButtonStyle.Secondary));
   if (manager) management.push(btn(`ui:eventclaims:${eventId}:0`,'당첨 관리'));
-  if ((own||manager) && !['COMPLETED','CANCELLED'].includes(event.status)) management.push(btn(`ui:cancel:${eventId}`,'이벤트 취소',ButtonStyle.Danger));
+  if ((own||manager) && !event.public_message_id && ['DRAFT','PENDING','REJECTED'].includes(event.status)) management.push(btn(`ui:cancel:${eventId}`,'이벤트 취소',ButtonStyle.Danger));
   if (management.length) components.push(row(...management));
   const embed=transport.eventEmbed(event,{revealPrivate:own||isManager});
-  if(event.public_message_id) {
-    const people=engine.participants(guildId,actor,eventId,page);
-    embed.addFields({name:`참여자 목록 · 총 ${people.total}명 · ${people.page+1}/${people.pages}페이지`,
-      value:people.users.length?people.users.map((id,index)=>`${people.page*25+index+1}. <@${id}>`).join('\n'):'아직 참여자가 없어요.'});
-    const nav=[];
-    if(people.page>0)nav.push(btn(`ui:${eventPrefix}:${eventId}:${people.page-1}`,'이전',ButtonStyle.Secondary));
-    if(people.page+1<people.pages)nav.push(btn(`ui:${eventPrefix}:${eventId}:${people.page+1}`,'다음',ButtonStyle.Secondary));
-    nav.push(btn(`ui:${eventPrefix}:${eventId}:${people.page}`,'새로고침',ButtonStyle.Secondary));components.push(row(...nav));
-  }
-  components.push(row(btn(`ui:${manage?'manageproducts':'products'}:${eventId}:0`,'상품 목록',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary)));
+  components.push(row(btn(`ui:${manage?'manageproducts':'products'}:${eventId}:0`,'상품 목록',ButtonStyle.Secondary),...(event.public_message_id?[btn(`ui:participants:${eventId}:0`,'참가자 목록',ButtonStyle.Secondary)]:[]),btn('ui:home','닫기',ButtonStyle.Secondary)));
   return payload(`${!manage&&event.status==='PENDING'?'**관리자 승인 대기 중**\n관리자의 승인을 기다리고 있어요.':''}${event.status==='DRAFT'&&(own||manager)?`\n상품 등록 ${count}/${event.winner_count}건`:''}${event.rejection_reason ? `\n거절 사유: ${event.rejection_reason}` : ''}`.trim(),components,[embed]);
 }
 export function claimView(engine,guildId,actor,claimId,managerView=false) {

@@ -1,7 +1,7 @@
 import { ButtonStyle, MessageFlags, PermissionFlagsBits, ChannelType,StringSelectMenuBuilder } from 'discord.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
-import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal } from './ui.js';
+import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal } from './ui.js';
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { statuses } from './discord-transport.js';
@@ -307,6 +307,11 @@ export function handler(engine,transport) {
       if (['mine','events','pending'].includes(action)) return eventsList(i,a,action,pageNumber(arg));
       if (['wins','reviews','issues'].includes(action)) return claimsList(i,a,action,pageNumber(arg));
       if (action==='eventclaims') return claimsList(i,a,action,pageNumber(extra),arg);
+      if(action==='participants'){
+        const event=engine.visibleEvent(i.guildId,a,arg),people=engine.participants(i.guildId,a,arg,pageNumber(extra));
+        const names=await transport.participantNames(i.guildId,people.users);
+        return respond(i,participantsView(event,people,names));
+      }
       if(action==='products'||action==='manageproducts')return respond(i,productsView(engine,i.guildId,a,arg,pageNumber(extra),action==='manageproducts'));
       if(action==='manageevent')return await renderEvent(i,a,arg,pageNumber(extra),true);
       if (action==='event') return await renderEvent(i,a,arg,pageNumber(extra));
@@ -326,7 +331,7 @@ export function handler(engine,transport) {
       if (action==='retry') {await engine.retry(i.guildId,a,arg);return await renderClaim(i,a,arg);}
       if (action==='reconcile') {await engine.reconcile(i.guildId,a,arg);return await renderClaim(i,a,arg,true);}
       if (action==='cancel') {
-        const e=engine.event(arg,i.guildId);requireThat(e.owner_id===a.userId||engine.manager(i.guildId,a),'주최자나 관리자만 취소할 수 있어요.');
+        engine.cancellableEvent(i.guildId,a,arg);
         return respond(i,payload('이 이벤트를 취소할까요? 미지급 상품·인증 원문은 즉시 삭제하며 봇에서 복구할 수 없습니다.',[row(btn(`ui:cancelok:${arg}`,'이벤트 취소 확인',ButtonStyle.Danger),btn(`ui:event:${arg}`,'돌아가기',ButtonStyle.Secondary))]));
       }
       if (action==='cancelok') {engine.cancel(i.guildId,a,arg);return await renderEvent(i,a,arg);}

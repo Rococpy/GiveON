@@ -5,6 +5,7 @@ import { DEFAULT_TIME_LIMITS,timeRangeText } from './time-limits.js';
 import { DEFAULT_APPLICATION_LIMITS,APPLICATION_LIMIT_RANGES,attachmentBytes } from './application-limits.js';
 
 export const PROOF_MS = 5 * 60_000;
+export const PARTICIPANTS_PER_PAGE = 15;
 export const HOST_NOTICE_KINDS = new Set(['hostCreated','hostStarted','hostReceived','hostDraftExpired','hostCancelled']);
 export class UserError extends Error {}
 const fail = message => { throw new UserError(message); };
@@ -45,9 +46,9 @@ export class Engine {
   participants(guildId,actor,eventId,page=0) {
     this.guard();this.visibleEvent(guildId,actor,eventId);
     if(!Number.isSafeInteger(page)||page<0)fail('참여자 페이지 번호가 잘못되었어요.');
-    const total=this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',eventId).n;
-    const pages=Math.max(1,Math.ceil(total/25)),current=Math.min(page,pages-1);
-    const users=this.store.all('SELECT user_id FROM entries WHERE event_id=? ORDER BY joined_at,user_id LIMIT 25 OFFSET ?',eventId,current*25).map(row=>row.user_id);
+    const total=Number(this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',eventId).n);
+    const pages=Math.max(1,Math.ceil(total/PARTICIPANTS_PER_PAGE)),current=Math.min(page,pages-1);
+    const users=this.store.all('SELECT user_id FROM entries WHERE event_id=? ORDER BY joined_at,user_id LIMIT ? OFFSET ?',eventId,PARTICIPANTS_PER_PAGE,current*PARTICIPANTS_PER_PAGE).map(row=>row.user_id);
     return {total,page:current,pages,users};
   }
   claim(claimId, guildId) {
@@ -646,17 +647,30 @@ export class Engine {
     this.expireClaim(claimId, true, actor.userId);
     await this.fillVacancies(claim.event_id);
   }
-  cancel(guildId, actor, eventId) {
-    this.guard();
+  cancellableEvent(guildId,actor,eventId) {
     const event = this.event(eventId, guildId);
     if (event.owner_id !== actor.userId && !this.manager(guildId, actor)) fail('주최자나 관리자만 취소할 수 있어요.');
     if (['COMPLETED', 'CANCELLED'].includes(event.status)) fail('이미 종료된 이벤트예요.');
+    if(event.public_message_id||['STARTING','RUNNING','DRAWN'].includes(event.status))fail('시작된 이벤트는 취소할 수 없어요. 관리자가 원 이벤트 메시지에 답장으로 중단, 중지 또는 종료를 입력해주세요.');
+    return event;
+  }
+  cancel(guildId,actor,eventId) {
+    this.guard();this.#cancelEvent(this.cancellableEvent(guildId,actor,eventId),actor,false);
+  }
+  stopEvent(guildId,actor,eventId) {
+    this.guard();this.requireManager(guildId,actor);
+    const event=this.event(eventId,guildId);
+    if(!['STARTING','RUNNING','DRAWN'].includes(event.status))fail('진행 중인 이벤트만 강제 종료할 수 있어요.');
+    this.#cancelEvent(event,actor,true);
+  }
+  #cancelEvent(event,actor,forced) {
+    const eventId=event.id;
     if (this.store.get("SELECT id FROM claims WHERE event_id=? AND status IN ('PREPARING','SENDING','DELIVERY_UNKNOWN')", eventId)) fail('상품 전송 중이거나 결과 확인이 필요해 지금은 취소할 수 없어요.');
     this.store.tx(() => {
       this.store.run("UPDATE events SET status='CANCELLED' WHERE id=?", eventId);
       this.store.run(`UPDATE claims SET status='DENIED',proof=NULL,feedback=NULL,upload_until=NULL,upload_token=NULL WHERE event_id=? AND ${activeClaim}`, eventId);
       this.store.run("UPDATE prizes SET status='EXHAUSTED',secret=NULL WHERE event_id=? AND status IN ('ASSIGNED','AVAILABLE')", eventId);
-      this.store.audit(eventId, null, 'CANCELLED', actor.userId, this.now());
+      this.store.audit(eventId, null, forced?'FORCE_ENDED':'CANCELLED', actor.userId, this.now());
       this.store.queue('hostCancelled',eventId,this.now());
       if(event.public_message_id)this.store.queue('closed', eventId, this.now());
       else this.store.run("UPDATE jobs SET status='DONE',error_code='CANCELLED_BEFORE_PUBLICATION' WHERE ref_id=? AND kind='hostCreated' AND status='PENDING'",eventId);

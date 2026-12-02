@@ -4,53 +4,83 @@ import { MessageFlags } from 'discord.js';
 import { fixture, actor, GUILD, OTHER_GUILD, HOST, MANAGER, content } from './helpers.js';
 import { handler } from '../src/interactions.js';
 import { DiscordTransport } from '../src/discord-transport.js';
+import { eventView,participantsView } from '../src/ui.js';
 
-function request(user,eid,page='') {
-  return {customId:`ui:event:${eid}${page!==''?':'+page:''}`,guildId:GUILD,user:{id:user.userId},replies:[],
+function request(user,eid,page=0,ephemeral=false) {
+  return {customId:`ui:participants:${eid}:${page}`,guildId:GUILD,user:{id:user.userId},replies:[],
+    ...(ephemeral?{message:{flags:{has:flag=>flag===MessageFlags.Ephemeral}}}:{}),
     inGuild:()=>true,isChatInputCommand:()=>false,isButton:()=>true,isModalSubmit:()=>false,isAnySelectMenu:()=>false,
-    async deferReply(options){this.flags=options.flags;this.deferred=true;},async editReply(value){this.replies.push(value);},async reply(value){this.replies.push(value);},
+    async deferReply(options){this.flags=options.flags;this.deferred=true;},async deferUpdate(){this.updated=true;this.deferred=true;},
+    async editReply(value){this.replies.push(value);},async reply(value){this.replies.push(value);},
   };
 }
-test('상세보기에 참여자 25명과 총인원을 표시하고 다음 페이지에서 나머지를 보여준다',async t=>{
+const buttons=view=>view.components.flatMap(row=>row.toJSON().components);
+const text=value=>{const node=value?.toJSON?value.toJSON():value;return [node.content||'',...(node.components||[]).map(text)].join('');};
+
+test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 같은 메시지에서 페이지를 넘긴다',async t=>{
   const f=fixture(t),users=Array.from({length:32},(_,index)=>actor(index+10)),viewer=actor(999);f.add(viewer);
-  const eid=await f.event({participants:users});
-  f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
+  const eid=await f.event({participants:users}),lookups=[];
+  f.transport.participantNames=async(gid,ids)=>{assert.equal(gid,GUILD);lookups.push(ids);return ids.map(id=>`서버 회원 ${users.findIndex(u=>u.userId===id)+1}`);};
   const handle=handler(f.engine,f.transport),first=request(viewer,eid);await handle(first);
   assert.equal(first.flags,MessageFlags.Ephemeral);
-  const field=first.replies[0].embeds[0].toJSON().fields.at(-1);assert.match(field.name,/총 32명 · 1\/2페이지/);assert.equal(field.value.split('\n').length,25);
-  assert.deepEqual(first.replies[0].allowedMentions,{parse:[]});
-  const buttons=first.replies[0].components.flatMap(row=>row.toJSON().components);assert.ok(buttons.some(button=>button.custom_id===`ui:event:${eid}:1`));
-  const second=request(viewer,eid,'1');await handle(second);const tail=second.replies[0].embeds[0].toJSON().fields.at(-1);
-  assert.equal(tail.value.split('\n').length,7);assert.ok(tail.value.startsWith('26. '));assert.ok(!tail.value.includes(`<@${users[0].userId}>`));
+  const view=first.replies[0];assert.match(view.content,/총 32명 · 1\/3페이지/);
+  assert.equal(view.content.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
+  assert.match(view.content,/1\. 서버 회원 1\n/);assert.match(view.content,/15\. 서버 회원 15$/);
+  assert.deepEqual(view.embeds,[]);assert.doesNotMatch(JSON.stringify(view),/상품 목록|이벤트 취소|상품-|<@/);
+  assert.deepEqual(view.allowedMentions,{parse:[]});assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,false);
+  const second=request(viewer,eid,1,true);await handle(second);assert.equal(second.updated,true);assert.equal(second.flags,undefined);
+  assert.match(second.replies[0].content,/총 32명 · 2\/3페이지/);assert.match(second.replies[0].content,/16\. 서버 회원 16/);assert.match(second.replies[0].content,/30\. 서버 회원 30$/);
+  const third=request(viewer,eid,2,true);await handle(third);assert.match(third.replies[0].content,/31\. 서버 회원 31\n32\. 서버 회원 32$/);assert.equal(buttons(third.replies[0])[1].disabled,true);
+  assert.deepEqual(lookups.map(ids=>ids.length),[15,15,2]);
   const publicButtons=new DiscordTransport({},f.store,f.encryption).eventComponents(f.store.event(eid))[0].toJSON().components;
-  assert.deepEqual(publicButtons.map(button=>button.label),['참여','참여 취소','상세 보기']);
+  assert.deepEqual(publicButtons.map(button=>button.label),['참여','참여 취소','참가자 목록']);assert.equal(publicButtons[2].custom_id,`ui:participants:${eid}:0`);
 });
 test('참여 취소·빈 목록·오래된 페이지는 현재 참여 신청 기준으로 새로 표시한다',async t=>{
-  const f=fixture(t),users=Array.from({length:26},(_,index)=>actor(index+10)),eid=await f.event({participants:users});
+  const f=fixture(t),users=Array.from({length:16},(_,index)=>actor(index+10)),eid=await f.event({participants:users});
   assert.equal(f.engine.participants(GUILD,HOST,eid,1).users.length,1);
-  f.engine.leave(GUILD,users.at(-1),eid);const refreshed=f.engine.participants(GUILD,HOST,eid,1);assert.equal(refreshed.page,0);assert.equal(refreshed.total,25);
+  f.engine.leave(GUILD,users.at(-1),eid);const refreshed=f.engine.participants(GUILD,HOST,eid,1);assert.equal(refreshed.page,0);assert.equal(refreshed.total,15);
   for(const user of users.slice(0,-1))f.engine.leave(GUILD,user,eid);
   assert.deepEqual(f.engine.participants(GUILD,HOST,eid,99),{total:0,page:0,pages:1,users:[]});
+  const view=participantsView(f.store.event(eid),f.engine.participants(GUILD,HOST,eid,99),[]);
+  assert.match(view.content,/총 0명 · 1\/1페이지/);assert.match(view.content,/아직 참가자가 없/);assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,true);
 });
-test('참여자 조회는 다른 서버·비공개 초안 접근을 차단하며 상품 원문을 반환하지 않는다',async t=>{
+test('목록 버튼은 다른 서버·미공개 신청·잘못된 페이지를 이름 조회 전에 차단한다',async t=>{
   const f=fixture(t),viewer=actor(999),eid=await f.event({start:false});f.add(viewer);
   f.engine.setPrize(GUILD,HOST,eid,1,content('ROSTER-PRIVATE-PRIZE'));
-  assert.throws(()=>f.engine.participants(GUILD,viewer,eid),/조회할 수 없/);
-  assert.throws(()=>f.engine.participants(OTHER_GUILD,HOST,eid),/이 서버/);
-  assert.throws(()=>f.engine.participants(GUILD,HOST,eid,-1),/페이지/);
-  assert.equal(JSON.stringify(f.engine.participants(GUILD,HOST,eid)).includes('ROSTER-PRIVATE'),false);
+  let lookups=0;f.transport.participantNames=async()=>{lookups++;return [];};const handle=handler(f.engine,f.transport);
+  const hidden=request(viewer,eid);await handle(hidden);assert.match(hidden.replies[0].content,/조회할 수 없/);
+  const foreign=request(HOST,eid);foreign.guildId=OTHER_GUILD;await handle(foreign);assert.match(foreign.replies[0].content,/이 서버/);
+  for(const page of [-1,'abc',50001]){const invalid=request(HOST,eid,page);await handle(invalid);assert.match(invalid.replies[0].content,/페이지/);}
+  assert.equal(lookups,0);assert.equal(JSON.stringify(f.engine.participants(GUILD,HOST,eid)).includes('ROSTER-PRIVATE'),false);
 });
-test('공개된 종료·취소 이벤트는 상세 참여자를 유지하고 미게시 취소는 공개하지 않는다',async t=>{
+test('공개된 종료·취소 이벤트는 참가자를 유지하고 미게시 취소는 공개하지 않는다',async t=>{
   const f=fixture(t),user=actor(10),viewer=actor(999),eid=await f.event({participants:[user]});f.add(viewer);
-  f.engine.cancel(GUILD,HOST,eid);assert.deepEqual(f.engine.participants(GUILD,viewer,eid).users,[user.userId]);
+  f.engine.stopEvent(GUILD,MANAGER,eid);assert.deepEqual(f.engine.participants(GUILD,viewer,eid).users,[user.userId]);
   const draft=await f.event({start:false});f.engine.cancel(GUILD,HOST,draft);assert.throws(()=>f.engine.participants(GUILD,viewer,draft),/조회할 수 없/);
 });
-
-test('최대 길이 인증 안내가 있는 이벤트도 상세 참여자 목록을 함께 표시한다',async t=>{
-  const f=fixture(t),eid=await f.event({start:false}),instructions='인'.repeat(1000);
-  f.engine.setProofRequirement(GUILD,HOST,eid,instructions);f.engine.submit(GUILD,HOST,eid);await f.engine.tick();f.engine.approveEvent(GUILD,MANAGER,eid);await f.engine.tick();
+test('상세 버튼을 제거해도 긴 인증 안내와 모든 참여 조건은 공개 메시지에서 확인된다',async t=>{
+  const f=fixture(t),eid=await f.event({start:false}),instructions='인'.repeat(999)+'끝';
+  const roles=Array.from({length:20},(_,n)=>String(1000000000000000000000n+BigInt(n)));
+  const event={...f.store.event(eid),proof_required:1,proof_instructions:instructions,allow_roles:JSON.stringify(roles),deny_roles:JSON.stringify(roles)};
+  const copy=text(new DiscordTransport({},f.store,f.encryption).publicEvent(event,roles));
+  assert.ok(copy.includes(instructions));assert.doesNotMatch(copy,/상세 보기/);for(const role of roles)assert.ok(copy.includes(`<@&${role}>`));
+});
+test('참가자 이름은 선택 서버 닉네임을 우선하고 계정 이름·조회 실패도 안전하게 처리한다',async()=>{
+  const uid=actor(10).userId,other=actor(11).userId,fetched=[],guilds=new Map([
+    [GUILD,{members:{cache:new Map().set(uid,{displayName:'A서버 닉네임',user:{globalName:'전역 이름'}}),async fetch(id){fetched.push(id);if(id===other)return {user:{username:'계정 이름'}};throw new Error('unavailable');}}}],
+    [OTHER_GUILD,{members:{cache:new Map().set(uid,{displayName:'B서버 닉네임'}),async fetch(){throw new Error('unavailable');}}}],
+  ]);
+  const transport=new DiscordTransport({guilds:{async fetch(gid){return guilds.get(gid);}},users:{cache:new Map()}},{},{});
+  assert.deepEqual(await transport.participantNames(GUILD,[uid,other,'missing']),['A서버 닉네임','계정 이름','알 수 없는 사용자']);
+  assert.deepEqual(await transport.participantNames(OTHER_GUILD,[uid]),['B서버 닉네임']);assert.deepEqual(fetched,[other,'missing']);
+  assert.deepEqual(await transport.participantNames(GUILD,[]),[]);
+});
+test('목록은 긴 이름·마크다운을 제한하고 내부 상세에는 참가자 버튼만 연결한다',async t=>{
+  const f=fixture(t),users=Array.from({length:15},(_,n)=>actor(n+10)),eid=await f.event({participants:users});
+  const view=participantsView({...f.store.event(eid),title:'*'.repeat(100)},f.engine.participants(GUILD,HOST,eid),users.map(()=>'*'.repeat(32)+'\n<@123>'));
+  assert.ok(view.content.length<2000);assert.doesNotMatch(view.content,/<@|123>/);assert.match(view.content,/\\\*/);
   f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
-  const view=request(HOST,eid);await handler(f.engine,f.transport)(view);
-  const fields=view.replies[0].embeds[0].toJSON().fields;
-  assert.equal(fields.find(field=>field.name==='수령 전 인증 필요').value,instructions);assert.match(fields.at(-1).value,/아직 참여자가 없/);assert.ok(fields.every(field=>field.value.length<=1024));
+  const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);
+  assert.ok(buttons(internal).some(b=>b.custom_id===`ui:eventclaims:${eid}:0`));assert.ok(buttons(internal).some(b=>b.custom_id===`ui:participants:${eid}:0`));
+  assert.equal(internal.embeds[0].toJSON().fields.some(field=>field.name.includes('참여자 목록')),false);
 });

@@ -41,9 +41,21 @@ export class DiscordTransport {
         adminGuildIds:guild.ownerId===member.id||member.permissions?.has(PermissionFlagsBits.Administrator)||member.permissions?.has(PermissionFlagsBits.ManageGuild)?[guildId]:[] };
     } catch (error) { if ([10007, 10013].includes(error.code)) return null; throw markDefinite(error); }
   }
+  async participantNames(guildId,userIds) {
+    if(!userIds.length)return [];
+    const guild=await this.client.guilds.fetch(guildId);
+    return Promise.all(userIds.map(async id=>{
+      const member=guild.members.cache.get(id)||await guild.members.fetch(id).catch(()=>null);
+      const user=member?.user||this.client.users?.cache?.get(id);
+      return member?.displayName||user?.globalName||user?.username||'알 수 없는 사용자';
+    }));
+  }
+  eventStatus(event) {
+    return event.status==='CANCELLED'&&this.store.get("SELECT id FROM audit WHERE event_id=? AND action='FORCE_ENDED' LIMIT 1",event.id)?'강제 종료':statuses[event.status]||event.status;
+  }
   eventEmbed(event,{revealPrivate=false}={}) {
     const entries = this.store.get('SELECT count(*) n FROM entries WHERE event_id=?', event.id).n;
-    const embed = new EmbedBuilder().setColor(eventColor(event.status)).setTitle(event.title).setDescription(`**${statuses[event.status]||event.status}**\n\n${event.description}`)
+    const embed = new EmbedBuilder().setColor(eventColor(event.status)).setTitle(event.title).setDescription(`**${this.eventStatus(event)}**\n\n${event.description}`)
       .addFields(
         { name: '주최자', value: `<@${event.owner_id}>`, inline: true },
         { name: '당첨 인원 / 참여자', value: `${event.winner_count}명 / ${entries}명`, inline: true },
@@ -56,15 +68,15 @@ export class DiscordTransport {
   }
   eventComponents(event) {
     const disabled = event.status !== 'RUNNING' && event.status !== 'STARTING';
-    return [row(button(`join:${event.id}`, '참여', ButtonStyle.Success).setDisabled(disabled), button(`leave:${event.id}`, '참여 취소', ButtonStyle.Secondary).setDisabled(disabled),button(`ui:event:${event.id}`,'상세 보기',ButtonStyle.Secondary))];
+    return [row(button(`join:${event.id}`, '참여', ButtonStyle.Success).setDisabled(disabled), button(`leave:${event.id}`, '참여 취소', ButtonStyle.Secondary).setDisabled(disabled),button(`ui:participants:${event.id}:0`,'참가자 목록',ButtonStyle.Secondary))];
   }
   publicEvent(event,notificationRoles=[]) {
     const entries=this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n;
-    const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event,8);
-    const header=`## ${event.title}\n-# ${statuses[event.status]||event.status} · 주최자 <@${event.owner_id}>`;
+    const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event);
+    const header=`## ${event.title}\n-# ${this.eventStatus(event)} · 주최자 <@${event.owner_id}>`;
     const details=`**당첨 / 참여** ${event.winner_count}명 / ${entries}명\n**진행 / 수령** ${eventTimesText(event)}${event.ends_at?`\n**참여 마감** ${deadline(event.ends_at)}`:''}`;
     const products=`### 상품\n${productSummary(this.store,this.vault,event)}`;
-    const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${clip(event.proof_instructions,650)}${event.proof_instructions.length>650?'\n전체 인증 안내는 상세 보기에서 확인하세요.':''}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
+    const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
     const fixed=[mentions,header,details,products,guidance,footer].reduce((n,s)=>n+s.length,0);
@@ -82,7 +94,7 @@ export class DiscordTransport {
     catch (error) { throw markDefinite(error); }
   }
   applicationView(event) {
-    const decision=this.store.get("SELECT action,actor_id,created_at FROM audit WHERE event_id=? AND action IN ('APPROVED','REJECTED','CANCELLED') ORDER BY id DESC LIMIT 1",event.id);
+    const decision=this.store.get("SELECT action,actor_id,created_at FROM audit WHERE event_id=? AND action IN ('APPROVED','REJECTED','CANCELLED','FORCE_ENDED') ORDER BY id DESC LIMIT 1",event.id);
     const pending=event.status==='PENDING'||event.status==='DRAFT';
     const label=pending?'⏳ 승인 대기':event.status==='REJECTED'?'❌ 거절 완료':event.status==='CANCELLED'?'⚪ 취소됨':'✅ 승인 완료';
     const embed=new EmbedBuilder().setColor(pending?0xfee75c:event.status==='REJECTED'?0xed4245:event.status==='CANCELLED'?0x99aab5:0x57f287)
@@ -170,8 +182,9 @@ export class DiscordTransport {
         case 'hostDraftExpired':
           embed.setTitle('작성 중인 이벤트 초안 만료').setDescription(`**${event.title}**\n\n보관 기간 동안 수정하지 않아 초안이 만료됐어요. 등록한 상품 전달 원문은 삭제되었습니다.\n새 이벤트는 신청 안내에서 만들 수 있어요.`);break;
         case 'hostCancelled': {
-          const action=this.store.get("SELECT action,actor_id FROM audit WHERE event_id=? AND action IN ('CANCELLED','DRAFT_REPLACED') ORDER BY id DESC LIMIT 1",event.id);
-          embed.setTitle('이벤트 취소').setDescription(`**${event.title}**\n취소자: ${action?.actor_id?`<@${action.actor_id}>`:'확인되지 않음'}\n\n${action?.action==='DRAFT_REPLACED'?'새 초안 작성으로 기존 초안이 취소됐어요.':'이벤트가 취소됐어요.'}\n**내 신청**에서 처리 상태를 확인할 수 있어요.`);break;
+          const action=this.store.get("SELECT action,actor_id FROM audit WHERE event_id=? AND action IN ('CANCELLED','DRAFT_REPLACED','FORCE_ENDED') ORDER BY id DESC LIMIT 1",event.id);
+          const stopped=action?.action==='FORCE_ENDED';
+          embed.setTitle(stopped?'이벤트 강제 종료':'이벤트 취소').setDescription(`**${event.title}**\n${stopped?'종료 처리자':'취소자'}: ${action?.actor_id?`<@${action.actor_id}>`:'확인되지 않음'}\n\n${stopped?'관리자가 진행 중인 이벤트를 강제 종료했어요.':action?.action==='DRAFT_REPLACED'?'새 초안 작성으로 기존 초안이 취소됐어요.':'이벤트가 취소됐어요.'}\n**내 신청**에서 처리 상태를 확인할 수 있어요.`);break;
         }
         case 'hostStarted':
           embed.setTitle('이벤트 진행 승인·게시 완료').setDescription(`**${event.title}**\n\n승인되어 참여를 받기 시작했어요.\n**참여 마감** ${deadline(event.ends_at)}`);break;
@@ -223,7 +236,7 @@ export class DiscordTransport {
           const sent = this.store.get("SELECT count(*) n FROM prizes WHERE event_id=? AND status='DELIVERED'", event.id).n;
           const directSent=this.store.get("SELECT count(*) n FROM prizes WHERE event_id=? AND status='DELIVERED' AND delivery_mode='DIRECT'",event.id).n;
           const results=[sent-directSent?`디지털 지급 완료: ${sent-directSent}건`:'',directSent?`실물 연락 안내 완료: ${directSent}건`:''].filter(Boolean).join('\n');
-          embed.setTitle(event.status === 'CANCELLED' ? '이벤트 취소' : '이벤트 마감').setDescription(`**${event.title}**\n\n**처리 완료 ${sent}/${event.winner_count}**${results?'\n'+results:''}\n\n${sent < event.winner_count ? '남은 미지급 상품 원문은 삭제되었습니다.' : directSent?'실물 전달은 주최자와 당첨자가 개인 DM으로 진행합니다.':'모든 상품이 지급되었습니다.'}`);
+          embed.setTitle(this.eventStatus(event)==='강제 종료'?'이벤트 강제 종료':event.status === 'CANCELLED' ? '이벤트 취소' : '이벤트 마감').setDescription(`**${event.title}**\n\n**처리 완료 ${sent}/${event.winner_count}**${results?'\n'+results:''}\n\n${sent < event.winner_count ? '남은 미지급 상품 원문은 삭제되었습니다.' : directSent?'실물 전달은 주최자와 당첨자가 개인 DM으로 진행합니다.':'모든 상품이 지급되었습니다.'}`);
           break;
         }
         default: throw Object.assign(new Error('알림 종류 오류'), { definite: true });

@@ -269,7 +269,7 @@ test('게시 요청 도중 취소하더라도 생성된 공개 메시지를 추�
   f.engine.approveEvent(GUILD, MANAGER, eid);
   const normalSend = f.transport.sendNotification.bind(f.transport);
   f.transport.sendNotification = async job => {
-    if (job.kind === 'start') f.engine.cancel(GUILD, HOST, eid);
+    if (job.kind === 'start') f.engine.stopEvent(GUILD, MANAGER, eid);
     return normalSend(job);
   };
   await f.engine.tick();

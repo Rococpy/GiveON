@@ -41,7 +41,7 @@ test('편집 실패는 재시도하고 재시작 시 기존 처리 메시지를 
   const f=fixture(t),c=discord(f),{eid,request}=await pending(f,c);
   c.editError(new Error('network'));f.engine.approveEvent(GUILD,MANAGER,eid);await f.engine.processJobs();assert.ok(f.store.get("SELECT id FROM jobs WHERE kind='applicationUpdate' AND status='PENDING' AND error_code='EDIT_RETRY'"));
   c.editError(null);f.advance(60001);f.engine.recover();await f.engine.processJobs();assert.match(JSON.stringify(c.history.get(request.message_id)),/승인 완료/);
-  c.history.delete(request.message_id);const count=c.sent.length;f.engine.cancel(GUILD,HOST,eid);await f.engine.processJobs();assert.equal(c.sent.filter(m=>m.embeds?.[0]?.footer?.text===`job:application:${eid}`).length,1);assert.ok(f.store.get("SELECT id FROM jobs WHERE kind='applicationUpdate' AND error_code='MESSAGE_DELETED'"));assert.ok(c.sent.length>=count);
+  c.history.delete(request.message_id);const count=c.sent.length;f.engine.stopEvent(GUILD,MANAGER,eid);await f.engine.processJobs();assert.equal(c.sent.filter(m=>m.embeds?.[0]?.footer?.text===`job:application:${eid}`).length,1);assert.ok(f.store.get("SELECT id FROM jobs WHERE kind='applicationUpdate' AND error_code='MESSAGE_DELETED'"));assert.ok(c.sent.length>=count);
 });
 
 test('승인 요청 전송 결과 불명 직후 승인해도 원본을 찾아 처리 상태로 갱신한다',async t=>{
