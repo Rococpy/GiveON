@@ -32,3 +32,20 @@ export function productSummary(store,vault,event,{revealPrivate=false,limit=5}={
   if(rows.length<event.winner_count)lines.push(`외 ${event.winner_count-rows.length}개 · 전체 상품은 상품 목록에서 확인하세요.`);
   return lines.join('\n');
 }
+
+// Mentions are sent with parse:[] so nobody is pinged, but then Discord leaves the message's
+// `mentions` array empty and clients that have not cached a user render "@알 수 없는 사용자".
+// Editing a message never sends a notification, so edits list the mentioned users: Discord then
+// sends their user objects and every client shows the name. Embeds are not parsed for mentions,
+// so only message content and Components V2 text are scanned. Discord allows up to 100 users.
+const USER_MENTION=/<@!?(\d{15,22})>/g;
+function mentionTexts(value){
+  const node=value?.toJSON?value.toJSON():value;
+  if(!node||typeof node!=='object')return [];
+  return [typeof node.content==='string'?node.content:'',...(node.components||[]).flatMap(mentionTexts),...(node.accessory?mentionTexts(node.accessory):[])];
+}
+export function editMentions(value,{exclude=[]}={}){
+  const users=new Set();
+  for(const text of mentionTexts(value))for(const [,id] of text.matchAll(USER_MENTION))if(!exclude.includes(id))users.add(id);
+  return users.size?{parse:[],users:[...users].slice(0,100)}:{parse:[]};
+}

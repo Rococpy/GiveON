@@ -3,6 +3,7 @@ import { UserError } from './engine.js';
 import { readContent, files } from './media.js';
 import { btn, row, back, payload, contentModal, reasonModal } from './ui.js';
 import { statuses, deadline } from './discord-transport.js';
+import { editMentions } from './message-format.js';
 
 const check=(ok,message)=>{if(!ok)throw new UserError(message);};
 const number=value=>/^\d+$/.test(value||'')?Number(value):NaN;
@@ -36,7 +37,8 @@ export class ProofFlow {
     if(i.message&&(!i.inGuild()||i.message.flags?.has(MessageFlags.Ephemeral)))await i.deferUpdate();
     else await i.deferReply(i.inGuild()?{flags:MessageFlags.Ephemeral}:{});
   }
-  respond(i,value) {return i.editReply({content:'',embeds:[],components:[],attachments:[],allowedMentions:{parse:[]},...value});}
+  // Always an edit of the deferred reply, so listing users resolves their names without a ping.
+  respond(i,value) {return i.editReply({content:'',embeds:[],components:[],attachments:[],...value,allowedMentions:editMentions(value,{exclude:[i.user.id]})});}
   hostView(context,withProof=false,inGuild=false) {
     const {guildId,actor,cid}=context,{claim,event}=this.engine.proofReviewer(guildId,actor,cid);
     const direct=this.engine.direct(event.id,claim.slot);

@@ -6,6 +6,7 @@ import { btn, row, back, payload, createModal, contentModal, reasonModal, proofS
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { statuses,confirmPublicNotice } from './discord-transport.js';
+import { editMentions } from './message-format.js';
 import { DraftFlow } from './drafts.js';
 import { SetupFlow } from './setup.js';
 import { ProofFlow } from './proof-flow.js';
@@ -41,9 +42,9 @@ export function handler(engine,transport) {
       v2Replies.add(i);
       const components=nativeCard?value.components:[new ContainerBuilder().setAccentColor(0xed4245).addTextDisplayComponents(new TextDisplayBuilder().setContent(value.content||'현재 상태를 다시 확인해주세요.')),...(value.components||[])];
       // A V2 reply cannot return to legacy content, including on pagination errors.
-      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:value.allowedMentions||{parse:[]}});
+      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:editMentions({components},{exclude:[i.user.id]})});
     }
-    return i.editReply({content:'',embeds:[],components:[],attachments:[],allowedMentions:{parse:[]},...value});
+    return i.editReply({content:'',embeds:[],components:[],attachments:[],...value,allowedMentions:editMentions(value,{exclude:[i.user.id]})});
   };
   const draft=(gid,actor,eid) => {
     const event=engine.event(eid,gid);
@@ -379,7 +380,7 @@ export function handler(engine,transport) {
       if (action==='eventclaims') return await claimsList(i,a,action,pageNumber(extra),arg);
       if(action==='participants'){
         const event=engine.visibleEvent(i.guildId,a,arg),people=engine.participants(i.guildId,a,arg,pageNumber(extra));
-        return await respond(i,participantsView(event,people,a.userId));
+        return await respond(i,participantsView(event,people));
       }
       if(action==='products'||action==='manageproducts')return await respond(i,productsView(engine,i.guildId,a,arg,pageNumber(extra),action==='manageproducts'));
       if(action==='manageevent')return await renderEvent(i,a,arg,pageNumber(extra),true);

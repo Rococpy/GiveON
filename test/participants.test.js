@@ -5,6 +5,7 @@ import { fixture, actor, GUILD, OTHER_GUILD, HOST, MANAGER, content } from './he
 import { handler } from '../src/interactions.js';
 import { DiscordTransport } from '../src/discord-transport.js';
 import { eventView,participantsView } from '../src/ui.js';
+import { editMentions } from '../src/message-format.js';
 
 function request(user,eid,page=0,ephemeral=false,v2=false) {
   return {customId:`ui:participants:${eid}:${page}`,guildId:GUILD,user:{id:user.userId},replies:[],
@@ -86,9 +87,9 @@ test('목록은 검증한 사용자 ID만 멘션하고 그 사용자만 이름 �
   const f=fixture(t),users=Array.from({length:15},(_,n)=>actor(n+10)),eid=await f.event({participants:users});
   const view=participantsView({...f.store.event(eid),title:'*'.repeat(100)},f.engine.participants(GUILD,HOST,eid));
   assert.ok(text(view).length<4000);assert.match(text(view),/\\\*/);assert.equal([...text(view).matchAll(/<@\d{15,22}>/g)].length,15);
-  assert.deepEqual(view.allowedMentions,{parse:[],users:users.map(u=>u.userId)});
-  const forged=participantsView(f.store.event(eid),{total:2,page:0,pages:1,users:['<@123>',users[0].userId]},users[0].userId);
-  assert.doesNotMatch(text(forged),/<@123>|<@<@/);assert.match(text(forged),/1\. 사용자 정보 확인 불가/);assert.deepEqual(forged.allowedMentions,{parse:[],users:[]});
+  assert.deepEqual(view.allowedMentions,{parse:[]});assert.deepEqual(editMentions(view),{parse:[],users:users.map(u=>u.userId)});
+  const forged=participantsView(f.store.event(eid),{total:2,page:0,pages:1,users:['<@123>',users[0].userId]});
+  assert.doesNotMatch(text(forged),/<@123>|<@<@/);assert.match(text(forged),/1\. 사용자 정보 확인 불가/);assert.deepEqual(editMentions(forged,{exclude:[users[0].userId]}),{parse:[]});
   f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
   const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);
   assert.ok(buttons(internal).some(b=>b.custom_id===`ui:eventclaims:${eid}:0`));assert.ok(buttons(internal).some(b=>b.custom_id===`ui:participants:${eid}:0`));
