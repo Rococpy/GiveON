@@ -310,7 +310,7 @@ export function handler(engine,transport) {
       if(action==='participants'){
         const event=engine.visibleEvent(i.guildId,a,arg),people=engine.participants(i.guildId,a,arg,pageNumber(extra));
         const names=await transport.participantNames(i.guildId,people.users);
-        return respond(i,participantsView(event,people,names));
+        return await respond(i,participantsView(event,people,names));
       }
       if(action==='products'||action==='manageproducts')return respond(i,productsView(engine,i.guildId,a,arg,pageNumber(extra),action==='manageproducts'));
       if(action==='manageevent')return await renderEvent(i,a,arg,pageNumber(extra),true);

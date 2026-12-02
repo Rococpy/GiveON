@@ -24,6 +24,7 @@ test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 �
   const handle=handler(f.engine,f.transport),first=request(viewer,eid);await handle(first);
   assert.equal(first.flags,MessageFlags.Ephemeral);
   const view=first.replies[0];assert.match(view.content,/총 32명 · 1\/3페이지/);
+  assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
   assert.equal(view.content.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
   assert.match(view.content,/1\. 서버 회원 1\n/);assert.match(view.content,/15\. 서버 회원 15$/);
   assert.deepEqual(view.embeds,[]);assert.doesNotMatch(JSON.stringify(view),/상품 목록|이벤트 취소|상품-|<@/);
@@ -43,6 +44,7 @@ test('참여 취소·빈 목록·오래된 페이지는 현재 참여 신청 기
   assert.deepEqual(f.engine.participants(GUILD,HOST,eid,99),{total:0,page:0,pages:1,users:[]});
   const view=participantsView(f.store.event(eid),f.engine.participants(GUILD,HOST,eid,99),[]);
   assert.match(view.content,/총 0명 · 1\/1페이지/);assert.match(view.content,/아직 참가자가 없/);assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,true);
+  assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
 });
 test('목록 버튼은 다른 서버·미공개 신청·잘못된 페이지를 이름 조회 전에 차단한다',async t=>{
   const f=fixture(t),viewer=actor(999),eid=await f.event({start:false});f.add(viewer);
@@ -83,4 +85,10 @@ test('목록은 긴 이름·마크다운을 제한하고 내부 상세에는 참
   const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);
   assert.ok(buttons(internal).some(b=>b.custom_id===`ui:eventclaims:${eid}:0`));assert.ok(buttons(internal).some(b=>b.custom_id===`ui:participants:${eid}:0`));
   assert.equal(internal.embeds[0].toJSON().fields.some(field=>field.name.includes('참여자 목록')),false);
+});
+test('참가자 목록은 Discord의 중복 custom_id 검사를 통과하고 응답 거절도 조용히 사라지지 않는다',async t=>{
+  const f=fixture(t),user=actor(10),eid=await f.event({participants:[user]});f.transport.participantNames=async()=>['서버 회원'];
+  const handle=handler(f.engine,f.transport),i=request(HOST,eid);let calls=0;const errors=[];t.mock.method(console,'error',value=>errors.push(value));
+  i.editReply=async value=>{calls++;const ids=buttons(value).map(b=>b.custom_id);assert.equal(new Set(ids).size,ids.length);if(calls===1)throw Object.assign(Error('Discord response rejection'),{code:50035});i.replies.push(value);};
+  await assert.doesNotReject(handle(i));assert.equal(calls,2);assert.match(errors[0],/50035/);assert.match(i.replies[0].content,/처리 중 오류/);
 });

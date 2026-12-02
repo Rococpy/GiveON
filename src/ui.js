@@ -109,7 +109,7 @@ export function participantsView(event,people,names) {
   const safe=value=>escapeMarkdown(String(value).replace(/[<>\r\n]/g,' '));
   const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${safe(clip(names[index]||'알 수 없는 사용자',32))}`);
   return payload(`**참가자 목록 · ${safe(event.title)}**\n총 ${people.total}명 · ${people.page+1}/${people.pages}페이지\n\n${lines.join('\n')||'아직 참가자가 없어요.'}`,[row(
-    btn(`ui:participants:${event.id}:${Math.max(0,people.page-1)}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
+    btn(`ui:participants:${event.id}:${people.page-1}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
     btn(`ui:participants:${event.id}:${people.page+1}`,'다음',ButtonStyle.Secondary).setDisabled(people.page+1>=people.pages),
     btn(`ui:participants:${event.id}:${people.page}`,'새로고침',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary),
   )]);
