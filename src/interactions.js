@@ -266,12 +266,12 @@ export function handler(engine,transport) {
         if(action==='setuproles')return await respond(i,setup.submitRoles(i.guildId,a,arg,i.fields));
         if (['create','templatecreate','replacecreate','replacetemplate'].includes(action)) {
           const replacing=['replacecreate','replacetemplate'].includes(action),templated=['templatecreate','replacetemplate'].includes(action);
-          const values={title:i.fields.getTextInputValue('title'),...(templated?{templateId:replacing?extra:arg}:{description:i.fields.getTextInputValue('description')}),durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))};
+          const values={...(templated?{templateId:replacing?extra:arg}:{description:i.fields.getTextInputValue('description')}),durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))};
           const eid=replacing?engine.replaceDraft(i.guildId,a,arg,values):engine.create(i.guildId,a,values);
           return await renderEvent(i,a,eid);
         }
         if(action==='details'||action==='templatedetails'){
-          const e=draft(i.guildId,a,arg);engine.updateDraftDetails(i.guildId,a,arg,{title:i.fields.getTextInputValue('title'),description:action==='details'?i.fields.getTextInputValue('description'):e.description,durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))});
+          const e=draft(i.guildId,a,arg);engine.updateDraftDetails(i.guildId,a,arg,{description:action==='details'?i.fields.getTextInputValue('description'):e.description,durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))});
           return await renderEvent(i,a,arg);
         }
         if(action==='product'){const visibility=i.fields.getStringSelectValues('visibility')[0];requireThat(['public','private','after_delivery'].includes(visibility),'상품명 공개 여부를 확인해주세요.');const slot=Number(extra);draft(i.guildId,a,arg);

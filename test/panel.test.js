@@ -98,7 +98,8 @@ test('닫기와 예전 돌아가기 버튼은 개인 응답만 지우며 신청 
 
 test('입력창은 Discord Label과 File Upload를 사용해 텍스트·사진 제출을 함께 받는다',()=>{
   const create=createModal().toJSON(),prize=contentModal('form:prize:id','상품',1).toJSON(),proof=contentModal('form:proof:id','인증').toJSON();
-  assert.equal(create.components.length,5);
+  // No title field: the title is made from product 1.
+  assert.deepEqual(create.components.map(c=>c.component.custom_id),['description','duration','claim','winners']);
   for(const form of [create,prize,proof,proofSettingsModal({id:'id',proof_instructions:''}).toJSON()]) {
     assert.ok(form.components.length<=5);assert.ok(form.components.every(c=>c.type===18));
   }

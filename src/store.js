@@ -22,7 +22,7 @@ export class Store extends StoreBase {
       );
       CREATE TABLE IF NOT EXISTS events (
         id TEXT PRIMARY KEY, guild_id TEXT NOT NULL REFERENCES guilds(id), owner_id TEXT NOT NULL,
-        title TEXT NOT NULL, description TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+        title TEXT NOT NULL, title_auto INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL, duration_ms INTEGER NOT NULL,
         claim_ms INTEGER NOT NULL, winner_count INTEGER NOT NULL,
         proof_required INTEGER NOT NULL, proof_instructions TEXT NOT NULL,
         allow_roles TEXT NOT NULL DEFAULT '[]', deny_roles TEXT NOT NULL DEFAULT '[]',
@@ -114,6 +114,8 @@ export class Store extends StoreBase {
     `);
     this.upgradeHostBlocks();
     this.upgradePrizeDelivery();
+    // Existing events keep the title their host typed (title_auto=0).
+    if(!this.columns('events').includes('title_auto'))this.db.exec('ALTER TABLE events ADD COLUMN title_auto INTEGER NOT NULL DEFAULT 0');
   }
   upgradePrizeDelivery() {
     this.tx(()=>{

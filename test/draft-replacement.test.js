@@ -13,9 +13,9 @@ test('한도 화면은 이어쓰기와 교체를 제공하고 입력창을 닫�
   const f=setup(t),before=snapshot(f);
   for(const i of [interaction(HOST,'ui:create'),interaction(HOST,'form:create',fields,'modal')]){await f.handle(i);assert.ok(buttons(i.replies[0]).includes(`flow:replace:${f.id}:0`));}
   const choose=interaction(HOST,`flow:replace:${f.id}:0`);await f.handle(choose);assert.ok(buttons(choose.replies[0]).includes(`flow:replacecustom:${f.id}`));
-  const open=interaction(HOST,`flow:replacecustom:${f.id}`);await f.handle(open);const form=open.modal.toJSON();assert.equal(form.custom_id,`form:replacecreate:${f.id}`);assert.equal(form.components.length,5);assert.match(JSON.stringify(form),/기존 초안.*취소/);assert.deepEqual(snapshot(f),before);
+  const open=interaction(HOST,`flow:replacecustom:${f.id}`);await f.handle(open);const form=open.modal.toJSON();assert.equal(form.custom_id,`form:replacecreate:${f.id}`);assert.equal(form.components.length,4);assert.match(JSON.stringify(form),/기존 초안.*취소/);assert.deepEqual(snapshot(f),before);
   f.advance(60000);const submit=interaction(HOST,form.custom_id,fields,'modal');await f.handle(submit);
-  const drafts=f.store.all("SELECT * FROM events WHERE status='DRAFT'");assert.equal(drafts.length,1);assert.notEqual(drafts[0].id,f.id);assert.equal(drafts[0].title,values.title);assert.equal(f.store.event(f.id).status,'CANCELLED');
+  const drafts=f.store.all("SELECT * FROM events WHERE status='DRAFT'");assert.equal(drafts.length,1);assert.notEqual(drafts[0].id,f.id);assert.equal(drafts[0].title,'새 이벤트 (상품 등록 전)');assert.equal(drafts[0].title_auto,1);assert.equal(f.store.event(f.id).status,'CANCELLED');
   const old=f.store.get('SELECT secret,name,status FROM prizes WHERE event_id=?',f.id);assert.equal(old.secret,null);assert.equal(old.name,null);assert.equal(old.status,'EXHAUSTED');assert.equal(f.store.get('SELECT event_id FROM draft_steps WHERE event_id=?',f.id),undefined);assert.equal(f.store.get('SELECT event_id FROM draft_activity WHERE event_id=?',f.id),undefined);
   assert.equal(f.store.get("SELECT status FROM jobs WHERE kind='hostCreated' AND ref_id=?",f.id).status,'DONE');assert.equal(f.store.get("SELECT id FROM jobs WHERE kind='closed' AND ref_id=?",f.id),undefined);assert.ok(f.store.get("SELECT id FROM audit WHERE action='DRAFT_REPLACED' AND event_id=?",f.id));assert.equal(f.store.get('SELECT count(*) n FROM events').n,2);
   await f.handle(interaction(HOST,form.custom_id,fields,'modal'));assert.equal(f.store.get('SELECT count(*) n FROM events').n,2);
@@ -44,7 +44,7 @@ test('관리자·다른 사용자·다른 서버 또는 승인 대기 상태의 
 
 test('교체는 템플릿도 선택할 수 있고 제출 전에 중지되면 원본을 보존한다',async t=>{
   const f=setup(t),tid=f.engine.createTemplate(GUILD,OWNER,'새 템플릿','템플릿 문구');f.engine.updateTemplate(GUILD,OWNER,tid,{proof_instructions:'신규 인증 안내',enabled:true});f.advance(60000);
-  const i=interaction(HOST,`flow:replacetemplate:${f.id}`,{values:[tid]},'select');await f.handle(i);assert.equal(i.modal.toJSON().custom_id,`form:replacetemplate:${f.id}:${tid}`);assert.equal(i.modal.toJSON().components.length,5);
+  const i=interaction(HOST,`flow:replacetemplate:${f.id}`,{values:[tid]},'select');await f.handle(i);assert.equal(i.modal.toJSON().custom_id,`form:replacetemplate:${f.id}:${tid}`);assert.equal(i.modal.toJSON().components.length,4);
   f.engine.updateTemplate(GUILD,OWNER,tid,{enabled:false});const before=snapshot(f);await f.handle(interaction(HOST,i.modal.toJSON().custom_id,fields,'modal'));assert.deepEqual(snapshot(f),before);
   f.engine.updateTemplate(GUILD,OWNER,tid,{enabled:true});await f.handle(interaction(HOST,i.modal.toJSON().custom_id,fields,'modal'));const e=f.store.get("SELECT * FROM events WHERE status='DRAFT'");assert.notEqual(e.id,f.id);assert.equal(e.description,'템플릿 문구');assert.equal(e.proof_required,1);assert.equal(e.proof_instructions,'신규 인증 안내');assert.equal(f.store.get('SELECT template_id FROM draft_steps WHERE event_id=?',e.id).template_id,tid);
 });

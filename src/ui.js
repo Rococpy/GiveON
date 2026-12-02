@@ -25,7 +25,7 @@ const input = (id,label,max=100,paragraph=false,required=true,value,description)
 };
 export function createModal(event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
   return new ModalBuilder().setCustomId(replaceDraftId?`form:replacecreate:${replaceDraftId}`:event?`form:details:${event.id}`:'form:create').setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/4 · 이벤트 기본 정보').addLabelComponents(
-    input('title','이벤트명',100,false,true,event?.title,replaceDraftId?'제출하면 기존 초안은 취소되고 등록한 상품 내용은 삭제됩니다. 닫으면 기존 초안이 유지됩니다.':undefined), input('description','상세 설명',1800,true,true,event?.description),
+    input('description','상세 설명',1800,true,true,event?.description,replaceDraftId?'제출하면 기존 초안은 취소되고 등록한 상품 내용은 삭제됩니다. 닫으면 기존 초안이 유지됩니다.':'이벤트 제목은 1번 상품명으로 자동으로 만들어져요 (예: 치킨 쿠폰 외 2개).'),
     input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),
     input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),
     input('winners','당첨 인원 / 등록할 상품 수',3,false,true,String(event?.winner_count||1)),
@@ -33,8 +33,8 @@ export function createModal(event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId
 }
 export function templateCreateModal(template,event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
   return new ModalBuilder().setCustomId(replaceDraftId?`form:replacetemplate:${replaceDraftId}:${template.id}`:event?`form:templatedetails:${event.id}`:`form:templatecreate:${template.id}`).setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/3 · 이벤트 기본 정보')
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${replaceDraftId?'제출하면 기존 초안은 취소되고 등록 상품 내용이 삭제됩니다. 닫으면 기존 초안이 유지됩니다.\n\n':''}**${template.name}**\n${template.description}\n\n등록된 참여·차단 역할과 인증 설정이 함께 적용됩니다.`))
-    .addLabelComponents(input('title','이벤트명',100,false,true,event?.title),input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),input('winners','당첨 인원',3,false,true,String(event?.winner_count||1)));
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${replaceDraftId?'제출하면 기존 초안은 취소되고 등록 상품 내용이 삭제됩니다. 닫으면 기존 초안이 유지됩니다.\n\n':''}**${template.name}**\n${template.description}\n\n등록된 참여·차단 역할과 인증 설정이 함께 적용됩니다.\n-# 이벤트 제목은 1번 상품명으로 자동으로 만들어져요 (예: 치킨 쿠폰 외 2개).`))
+    .addLabelComponents(input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),input('winners','당첨 인원',3,false,true,String(event?.winner_count||1)));
 }
 export function timeLimitsModal(limits) {
   return new ModalBuilder().setCustomId('form:timelimits').setTitle('진행·수령 시간 범위 설정')

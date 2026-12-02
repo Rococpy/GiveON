@@ -14,6 +14,14 @@ const list = value => JSON.parse(value || '[]');
 const hasRole = (actor, roles) => roles.some(id => actor.roles.includes(id));
 const id = () => randomBytes(8).toString('hex');
 const activeClaim = "status NOT IN ('EXPIRED','DENIED','DELIVERED')";
+export const DRAFT_TITLE='새 이벤트 (상품 등록 전)';
+// Event title made from product 1: "상품명" or "상품명 외 n개". A private name shows as "비공개 상품"
+// and becomes the real name only when it is revealed after delivery. Fits the 100-character title.
+export function productTitle(product,winners){
+  if(!product?.named)return DRAFT_TITLE;
+  const rest=winners>1?` 외 ${winners-1}개`:'',room=100-rest.length,name=product.name.trim();
+  return (name.length>room?`${name.slice(0,room-1)}…`:name)+rest;
+}
 
 export class Engine {
   constructor(store, vault, transport, { owners = [], now = Date.now, guard = () => {}, rng, publicUpdates={} } = {}) {
@@ -213,7 +221,9 @@ export class Engine {
     this.requireHostAllowed(guildId,actor.userId);
     const template=options.templateId?this.templateForUse(options.templateId,guildId):null;
     const { title, description, durationMinutes, claimMinutes, winners, proofRequired = false, proofInstructions = '' } = template?{...options,description:template.description,proofRequired:Boolean(template.proof_required),proofInstructions:template.proof_instructions}:options;
-    if (!title?.trim() || title.length > 100 || !description?.trim() || description.length > 1800) fail('이벤트명은 100자, 설명은 1,800자 이내로 입력해주세요.');
+    // The application form no longer asks for a title: it is made from the product names.
+    const titleAuto=title===undefined;
+    if ((!titleAuto&&(!title?.trim() || title.length > 100)) || !description?.trim() || description.length > 1800) fail('이벤트명은 100자, 설명은 1,800자 이내로 입력해주세요.');
     if (!Number.isInteger(winners) || winners < 1 || winners > 100) fail('당첨 인원은 1~100명이에요.');
     this.validateTimes(guildId,durationMinutes,claimMinutes);
     if (proofInstructions.length > 1000 || (proofRequired && !proofInstructions.trim())) fail('인증 이벤트에는 1,000자 이내 인증 안내가 필요해요.');
@@ -236,9 +246,9 @@ export class Engine {
       const recent=this.store.get('SELECT count(*) n,max(created_at) latest,min(created_at) earliest FROM events WHERE guild_id=? AND owner_id=? AND created_at>?',guildId,actor.userId,this.now()-86400000);
       if(recent.n>=limits.daily_limit)fail(`최근 24시간에는 ${limits.daily_limit}회까지 만들 수 있어요. 취소·거절된 신청도 포함됩니다. <t:${Math.floor((Number(recent.earliest)+86400000)/1000)}:R> 다시 신청해주세요.`);
       if(recent.latest!==null&&Number(recent.latest)+limits.cooldown_minutes*60000>this.now())fail(`새 신청은 ${limits.cooldown_minutes}분 간격으로 만들 수 있어요. 잠시 후 다시 신청해주세요.`);
-      this.store.run(`INSERT INTO events(id,guild_id,owner_id,title,description,duration_ms,claim_ms,
-        winner_count,proof_required,proof_instructions,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-      eventId, guildId, actor.userId, title.trim(), description.trim(), durationMinutes * 60000,
+      this.store.run(`INSERT INTO events(id,guild_id,owner_id,title,title_auto,description,duration_ms,claim_ms,
+        winner_count,proof_required,proof_instructions,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      eventId, guildId, actor.userId, titleAuto?DRAFT_TITLE:title.trim(), Number(titleAuto), description.trim(), durationMinutes * 60000,
       claimMinutes * 60000, winners, Number(proofRequired), proofInstructions, this.now());
       for (let slot = 1; slot <= winners; slot++) this.store.run('INSERT INTO prizes(event_id,slot) VALUES (?,?)', eventId, slot);
       if(template) {
@@ -265,7 +275,7 @@ export class Engine {
     this.guard();
     const event=this.event(eventId,guildId);
     if(event.owner_id!==actor.userId||event.status!=='DRAFT') fail('본인의 초안에서만 기본 정보를 바꿀 수 있어요.');
-    const {title,durationMinutes,claimMinutes,winners}=options;
+    const {durationMinutes,claimMinutes,winners}=options,title=event.title_auto||options.title===undefined?event.title:options.title;
     const description=this.store.get('SELECT template_id FROM draft_steps WHERE event_id=?',eventId)?.template_id?event.description:options.description;
     if(!title?.trim()||title.length>100||!description?.trim()||description.length>1800) fail('이벤트명은 100자, 설명은 1,800자 이내로 입력해주세요.');
     this.validateTimes(guildId,durationMinutes,claimMinutes);
@@ -276,8 +286,17 @@ export class Engine {
       for(let slot=1;slot<=winners;slot++) this.store.run('INSERT OR IGNORE INTO prizes(event_id,slot) VALUES (?,?)',eventId,slot);
       this.store.run("UPDATE prizes SET secret=NULL WHERE event_id=? AND slot>? AND delivery_mode='DIRECT'",eventId,winners);
       this.store.run('DELETE FROM prizes WHERE event_id=? AND slot>? AND secret IS NULL',eventId,winners);
+      this.refreshTitle(eventId);
       this.touchDraft(eventId);
     });
+  }
+  // Recompute an automatic title (no-op for events whose host typed a title).
+  refreshTitle(eventId){
+    const event=this.store.event(eventId);
+    if(!event?.title_auto)return false;
+    const next=productTitle(productInfo(this.store,this.vault,event,1),event.winner_count);
+    if(next===event.title)return false;
+    this.store.run('UPDATE events SET title=? WHERE id=?',next,eventId);return true;
   }
   setPrize(guildId, actor, eventId, slot, content) {
     this.guard();
@@ -302,7 +321,7 @@ export class Engine {
     this.guard();const event=this.event(eventId,guildId);
     if(event.owner_id!==actor.userId||event.status!=='DRAFT')fail('본인의 초안에서만 상품 정보를 바꿀 수 있어요.');
     if(!Number.isInteger(slot)||slot<1||slot>event.winner_count||typeof name!=='string'||!name.trim()||name.length>100||typeof publicName!=='boolean'||typeof revealAfterDelivery!=='boolean'||(publicName&&revealAfterDelivery))fail('상품 번호·상품명(1~100자)·공개 여부를 확인해주세요.');
-    this.store.tx(()=>{this.store.run('UPDATE prizes SET name=?,name_public=? WHERE event_id=? AND slot=?',this.vault.seal({text:name.trim(),revealAfterDelivery},`product-name:${eventId}:${slot}`),Number(publicName),eventId,slot);this.touchDraft(eventId);});
+    this.store.tx(()=>{this.store.run('UPDATE prizes SET name=?,name_public=? WHERE event_id=? AND slot=?',this.vault.seal({text:name.trim(),revealAfterDelivery},`product-name:${eventId}:${slot}`),Number(publicName),eventId,slot);this.refreshTitle(eventId);this.touchDraft(eventId);});
   }
   // 상품 입력창 하나의 제출(상품명·공개 설정·전달 방식·디지털 내용)을 한 트랜잭션으로 저장합니다.
   // direct가 undefined이면 현재 방식을 유지하고, content가 null이면 기존 디지털 내용을 유지합니다.
@@ -328,6 +347,7 @@ export class Engine {
         this.store.run('UPDATE prizes SET secret=? WHERE event_id=? AND slot=?',secret,eventId,slot);
         this.store.run('INSERT INTO prize_uploads(event_id,slot,attachment_bytes) VALUES (?,?,?) ON CONFLICT(event_id,slot) DO UPDATE SET attachment_bytes=excluded.attachment_bytes',eventId,slot,size);
       }
+      this.refreshTitle(eventId);
       this.touchDraft(eventId);
     });
   }
@@ -625,6 +645,8 @@ export class Engine {
     this.store.tx(() => {
       this.store.run("UPDATE claims SET status='DELIVERED',proof=NULL,feedback=NULL,completed_at=?,dm_message_id=?,last_error=NULL WHERE id=?", this.now(), messageId, claimId);
       this.store.run("UPDATE prizes SET status='DELIVERED',secret=NULL WHERE event_id=? AND slot=?", claim.event_id, claim.slot);
+      // A product 1 name chosen as "수령 후 공개" is now public, so an automatic title shows it.
+      if(claim.slot===1)this.refreshTitle(claim.event_id);
       this.store.audit(claim.event_id, claimId, 'DELIVERED', claim.user_id, this.now());
       this.store.queue('received', claimId, this.now());
       this.store.queue('hostReceived',claimId,this.now());

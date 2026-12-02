@@ -111,10 +111,10 @@ test('템플릿 선택 화면은 사용 중인 목록만 노출하며 선택 후
   const picker=request(HOST,'ui:create');await f.handle(picker);const serialized=JSON.stringify(picker.replies);
   assert.ok(serialized.includes('30렙'));assert.equal(serialized.includes('비공개 준비'),false);assert.equal(picker.modal,undefined);
   const choose=request(HOST,'flow:template:new',{values:[tid]},'select');await f.handle(choose);
-  const modal=choose.modal.toJSON();assert.equal(modal.custom_id,`form:templatecreate:${tid}`);assert.equal(modal.components.length,5);
-  const fields=modal.components.filter(c=>c.type===18).map(c=>c.component.custom_id);assert.deepEqual(fields,['title','duration','claim','winners']);
+  const modal=choose.modal.toJSON();assert.equal(modal.custom_id,`form:templatecreate:${tid}`);assert.equal(modal.components.length,4);
+  const fields=modal.components.filter(c=>c.type===18).map(c=>c.component.custom_id);assert.deepEqual(fields,['duration','claim','winners']);
   const create=request(HOST,`form:templatecreate:${tid}`,{title:'템플릿 상품',duration:'123',claim:'15',winners:'1'},'modal');await f.handle(create);
-  assert.match(create.replies[0].content,/2\/3 · 상품 등록/);assert.equal(modal.title,'1/3 · 이벤트 기본 정보');assert.equal(f.store.get('SELECT duration_ms FROM events WHERE title=?','템플릿 상품').duration_ms,123*60000);
+  assert.match(create.replies[0].content,/2\/3 · 상품 등록/);assert.equal(modal.title,'1/3 · 이벤트 기본 정보');const made=f.store.get('SELECT duration_ms,title,title_auto FROM events WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT 1',HOST.userId);assert.equal(made.duration_ms,123*60000);assert.equal(made.title,'새 이벤트 (상품 등록 전)');assert.equal(made.title_auto,1);
 });
 
 test('설정은 채널 두 개와 역할 종류·목록을 한 화면에서 고른다',async t=>{

@@ -30,6 +30,9 @@ async function initialize() {
   for(const [name,columns] of Object.entries({owner_created:'guild_id,owner_id,created_at',owner_state:'guild_id,owner_id,status'})) {
     if(!eventIndexes.some(index=>index.name===name))await query(`CREATE INDEX ${name} ON events(${columns})`);
   }
+  const [eventColumns]=await connection.execute('SELECT COLUMN_NAME name FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?',[mysqlTable('events',prefix)]);
+  // Existing events keep the title their host typed (title_auto=0).
+  if(!eventColumns.some(column=>column.name==='title_auto'))await query('ALTER TABLE events ADD COLUMN title_auto TINYINT NOT NULL DEFAULT 0');
   const [prizeColumns]=await connection.execute('SELECT COLUMN_NAME name FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?',[mysqlTable('prizes',prefix)]);
   if(!prizeColumns.some(column=>column.name==='delivery_mode'))await query("ALTER TABLE prizes ADD COLUMN delivery_mode VARCHAR(16) NOT NULL DEFAULT 'DIGITAL'");
   if(!prizeColumns.some(column=>column.name==='name'))await query('ALTER TABLE prizes ADD COLUMN name BLOB');

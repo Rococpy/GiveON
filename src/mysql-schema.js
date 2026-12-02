@@ -10,7 +10,7 @@ export const mysqlSchema=[
     manager_roles ${roles}, condition_roles ${roles}, blocked_roles ${roles}, mention_roles ${roles})`),
   table(`CREATE TABLE IF NOT EXISTS events (
     id ${ref} PRIMARY KEY,guild_id ${id} NOT NULL,owner_id ${id} NOT NULL,
-    title VARCHAR(100) NOT NULL,description TEXT NOT NULL,duration_ms BIGINT NOT NULL,claim_ms BIGINT NOT NULL,
+    title VARCHAR(100) NOT NULL,title_auto TINYINT NOT NULL DEFAULT 0,description TEXT NOT NULL,duration_ms BIGINT NOT NULL,claim_ms BIGINT NOT NULL,
     winner_count INT NOT NULL,proof_required TINYINT NOT NULL,proof_instructions TEXT NOT NULL,
     allow_roles ${roles},deny_roles ${roles},status VARCHAR(32) NOT NULL DEFAULT 'DRAFT',created_at BIGINT NOT NULL,
     started_at BIGINT,ends_at BIGINT,approved_by ${id},rejection_reason TEXT,public_message_id ${id},
