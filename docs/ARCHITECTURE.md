@@ -115,7 +115,7 @@ productInfo()는 전달 secret을 조회하지 않습니다. 목록은 event 권
 봇은 사용자 멘션을 `allowedMentions.parse=[]`로 보내 누구에게도 알림을 보내지 않습니다. 이 설정만 쓰면 Discord가 메시지의 `mentions` 배열을 비워 보내고, 그 사용자를 캐시하지 않은 앱은 `@알 수 없는 사용자`로 표시합니다. 메시지 **수정**은 멘션 알림을 보내지 않으므로, 수정할 때는 본문과 Components V2 텍스트에 있는 사용자만 `allowedMentions.users`로 허용해 이름을 함께 받게 합니다(`message-format.js`의 `editMentions`, 최대 100명).
 
 - 상호작용 응답(`interactions.js`, `proof-flow.js`의 `respond`)은 모두 보류 후 수정이므로 같은 규칙을 적용합니다. 보는 사람 자신은 목록에서 빼고, 역할·`@everyone`은 허용하지 않습니다.
-- 공개 이벤트 카드의 주최자는 게시와 갱신 모두에서 멘션을 허용하지 않습니다(`allowedMentions.parse=[]`).
+- 공개 이벤트 카드는 처음 게시할 때 사용자 멘션을 허용하지 않고, 이후 카드 갱신(수정)에서 주최자를 허용합니다.
 - 새 메시지 전송(당첨 안내의 당첨자 알림, 역할 알림)은 의도한 대상만 기존대로 허용합니다.
 - 임베드 안의 멘션은 Discord가 `mentions`로 해석하지 않아 이 방식이 적용되지 않습니다.
 
