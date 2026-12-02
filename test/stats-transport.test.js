@@ -16,7 +16,7 @@ function discord(f,stats){
     message.attachments=attachments;return message;
   }};
   const transport=new DiscordTransport({user:{id:'bot'},channels:{async fetch(){return channel;}}},f.store,f.encryption,{stats});
-  return {transport,edits,message,setFailImage:()=>{failImage=true;}};
+  return {transport,channel,edits,message,setFailImage:()=>{failImage=true;}};
 }
 const gallery=body=>body.components.flatMap(c=>c.toJSON().components||[]).find(c=>c.type===12);
 const contents=body=>JSON.stringify(body.components.map(c=>c.toJSON()));
@@ -68,9 +68,31 @@ test('실제 Discord처럼 갤러리 첨부가 일반 attachments에서 제외�
   ]})];
   await c.transport.updateEvent(f.store.event(eid));
   assert.equal(cards.snapshot().renders,0);assert.equal(c.edits[0].files,undefined);
-  assert.deepEqual(c.edits[0].attachments.map(a=>a.id).sort(),['keep',imageId,fileId].sort());assert.equal(gallery(c.edits[0]).items[0].media.url,`attachment://${filename}`);
+  assert.deepEqual(c.edits[0].attachments.map(a=>a.id).sort(),['keep',imageId,fileId].sort());
+  assert.deepEqual(c.edits[0].attachments.find(a=>a.id===imageId),{id:imageId,filename});
+  assert.equal(gallery(c.edits[0]).items[0].media.url,`attachment://${filename}`);
   // Changing stats replaces only the former statistics upload.
   c.message.components=[new ContainerComponent({type:17,components:[{type:12,items:[{media:{url:`https://cdn.discordapp.com/attachments/channel/${imageId}/${filename}`,attachment_id:imageId}}]}]})];
   f.engine.join(GUILD,actor(100),eid);await c.transport.updateEvent(f.store.event(eid));
   assert.equal(c.edits.at(-1).files.length,1);assert.equal(c.edits.at(-1).attachments.some(a=>a.id===imageId),false);assert.equal(c.edits.at(-1).attachments.some(a=>a.id==='keep'),true);
+});
+test('Discord가 기존 통계 첨부 참조를 거절해도 최신 상태를 텍스트로 갱신한다',async t=>{
+  const f=fixture(t),eid=await f.event(),cards=new StatsCards(),c=discord(f,cards);t.after(()=>cards.close());
+  c.message.id=f.store.event(eid).public_message_id;
+  const filename='giveon-stats-v1-'+cards.key(c.transport.statistics(f.store.event(eid)))+'.png';
+  c.message.components=[new ContainerComponent({type:17,components:[{type:12,items:[{media:{url:`https://cdn.discordapp.com/attachments/channel/100000000000031/${filename}`,attachment_id:'100000000000031'}}]}]})];
+  c.message.attachments.set('keep',{id:'keep',name:'keep.txt'});
+  const edit=c.channel.messages.edit;
+  c.channel.messages.edit=async(id,body)=>{
+    if(gallery(body)){
+      assert.equal(body.files,undefined);assert.deepEqual(body.attachments.find(a=>a.id==='100000000000031'),{id:'100000000000031',filename});
+      throw Object.assign(Error('retained attachment rejected'),{status:400,code:50035});
+    }
+    return edit(id,body);
+  };
+  f.engine.stopEvent(GUILD,MANAGER,eid);
+  const outcome=await c.transport.updateEvent(f.store.event(eid));
+  assert.equal(outcome.retry,true);assert.match(contents(c.edits[0]),/강제 종료/);
+  assert.deepEqual(c.edits[0].attachments,[{id:'keep'}]);assert.deepEqual(c.edits[0].allowedMentions,{parse:[]});
+  assert.equal(c.edits[0].components[0].toJSON().components.at(-1).components[0].disabled,true);
 });

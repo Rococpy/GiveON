@@ -148,7 +148,15 @@ export class DiscordTransport {
     if(!isCurrent())return {stale:true};this.guard?.();
     const body=this.publicEvent(event,roles,{image,stats});
     if(image?.buffer)body.files=[{attachment:image.buffer,name:image.filename}];
-    if(message)body.attachments=existing.filter(a=>!isStatsAttachment(a.name||a.filename)||(image&&(a.name||a.filename)===image.filename)).map(a=>({id:a.id}));
+    if(message){
+      body.attachments=[];
+      for(const attachment of existing){
+        const filename=attachment.name||attachment.filename;
+        // Discord resolves a retained attachment:// reference by filename.
+        if(image&&filename===image.filename)body.attachments.push({id:attachment.id,filename});
+        else if(!isStatsAttachment(filename))body.attachments.push({id:attachment.id});
+      }
+    }
     return {body,fallback,key};
   }
   async prepareDM(userId) {
@@ -380,7 +388,7 @@ export class DiscordTransport {
     if(previous?.messageId===event.public_message_id&&previous.digest===digest)return {retry:rendered.fallback,retryAfterMs:5000,unchanged:true};
     if(!current())return {stale:true};this.guard?.();
     try{await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});}catch(error){
-      if(!rendered.body.files?.length||!attachmentError(error))throw error;
+      if(rendered.fallback||!attachmentError(error))throw error;
       rendered=await this.eventMessage(this.store.event(event.id),roles,{message,textOnly:true,isCurrent:current});if(rendered.stale)return {stale:true};
       await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});rendered.fallback=true;
     }
