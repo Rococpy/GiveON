@@ -73,14 +73,14 @@ test('setting은 초기설정 게시 완료 후 지정 관리자에게만 비공
   const pending=request(MANAGER,'setting',{},'chat');await f.handle(pending);assert.match(pending.replies[0].content,/먼저 \/gon init/);
   f.store.run("UPDATE panels SET state='READY' WHERE guild_id=?",GUILD);
   const allowed=request(MANAGER,'setting',{},'chat');await f.handle(allowed);assert.match(allowed.replies[0].content,/GiveON 관리자/);assert.equal(allowed.deferOptions.flags,MessageFlags.Ephemeral);
-  const shortcut=allowed.replies[0].components[0].toJSON().components.find(b=>b.custom_id==='ui:roles:mention_roles');
-  assert.equal(shortcut.label,'이벤트 알림 역할');
-  const roles=request(MANAGER,shortcut.custom_id,{},'button',true);await f.handle(roles);
+  const adminButtons=allowed.replies[0].components.flatMap(r=>r.toJSON().components||[]);
+  assert.equal(adminButtons.some(b=>b.custom_id==='ui:roles:mention_roles'),false);assert.equal(adminButtons.find(b=>b.custom_id==='ui:issues:0').label,'지급 검증');
+  const roles=request(MANAGER,'ui:settingskind',{values:['mention_roles']},'select',true);await f.handle(roles);
   assert.match(roles.replies[0].content,/게시된 뒤 별도 메시지로 멘션/);
   assert.ok(roles.replies[0].components.some(r=>r.toJSON().components[0].custom_id==='ui:roleset:mention_roles'));
   const settings=request(MANAGER,'ui:roleset:mention_roles',{values:[ALLOW_ROLE]},'select',true);await f.handle(settings);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[ALLOW_ROLE]);
-  const unauthorized=request(HOST,shortcut.custom_id,{},'button',true);await f.handle(unauthorized);
+  const unauthorized=request(HOST,'ui:roles:mention_roles',{},'button',true);await f.handle(unauthorized);
   assert.match(unauthorized.replies[0].content,/관리자만/);
   const denied=request(HOST,'setting',{},'chat');await f.handle(denied);assert.match(denied.replies[0].content,/관리자만/);
 });

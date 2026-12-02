@@ -165,7 +165,7 @@ export function claimView(engine,guildId,actor,claimId,managerView=false) {
   } else {
     description+=`\n당첨자: <@${claim.user_id}>`;
     if (claim.status==='REVIEW'&&event.owner_id===actor.userId) actions.push(btn(`pview:${claimId}`,'인증 검수'));
-    if (claim.status==='DELIVERY_UNKNOWN') actions.push(btn(`ui:reconcile:${claimId}`,'기존 지급 확인'));
+    if (claim.status==='DELIVERY_UNKNOWN') actions.push(btn(`ui:reconcile:${claimId}`,'DM 지급 검증'));
     if (['ANNOUNCING','CLAIMABLE','SUBMITTING','REVIEW'].includes(claim.status)) actions.push(btn(`ui:reroll:${claimId}`,'이 자리 리롤',ButtonStyle.Danger));
   }
   return payload(description,[row(...actions,btn('ui:home','닫기',ButtonStyle.Secondary))]);
