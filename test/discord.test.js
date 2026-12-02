@@ -87,26 +87,33 @@ test('공지 채널 첫 게시부터 참여 버튼이 켜지고 통계 첨부 �
   assert.match(i.replies[0].content,/참여했어요/);
 });
 
-test('본문에 이미 있는 시작 알림 역할은 한 번만 표시하고 다른 알림 역할은 보존한다',async t=>{
+test('자동 시작 알림은 카드 위에서만 표시하고 기존 카드 안 알림도 이동한다',async t=>{
   const f=fixture(t),c=clientFixture(),eid=await f.event({start:false});
   const transport=new DiscordTransport(c.client,f.store,f.encryption);
   t.after(()=>transport.stats.close());
-  const bodyRole='100000000000030',codeRole='100000000000031',extraRole='100000000000032';
-  const description=`5레벨 이상 참여 가능\n\n<@&${bodyRole}>\n\n예시: \`<@&${codeRole}>\``;
+  const bodyRole='100000000000030',codeRole='100000000000031',extraRole='100000000000032',manualRole='100000000000033';
+  const description=`5레벨 이상 참여 가능\n<@&${bodyRole}> <@&${manualRole}>\n\n\`\`\`\n<@&${codeRole}>\n\`\`\``;
   f.engine.configure(GUILD,OWNER,'mention_roles',[bodyRole,codeRole,extraRole]);
   f.store.run("UPDATE events SET status='STARTING',description=?,ends_at=? WHERE id=?",description,f.now()+60000,eid);
   const message=await transport.sendNotification({id:`start:${eid}`,kind:'start',ref_id:eid},f.store.event(eid));
-  const text=body=>body.components[0].toJSON().components.filter(c=>c.type===10).map(c=>c.content);
-  const displayed=text(c.sent[0]);
-  assert.ok(displayed.includes(description));
-  assert.equal(displayed.join('\n').split(`<@&${bodyRole}>`).length-1,1);
-  assert.ok(displayed.includes(`<@&${codeRole}> <@&${extraRole}>`));
+  const checkLayout=body=>{
+    const [alert,card]=body.components.map(c=>c.toJSON());
+    assert.equal(alert.type,10);assert.equal(card.type,17);
+    assert.equal(alert.content,`<@&${bodyRole}> <@&${codeRole}> <@&${extraRole}>`);
+    const inner=card.components.filter(c=>c.type===10).map(c=>c.content).join('\n');
+    assert.doesNotMatch(inner,new RegExp(`<@&${bodyRole}>|<@&${extraRole}>`));
+    assert.ok(inner.includes(`5레벨 이상 참여 가능\n<@&${manualRole}>`));
+    assert.ok(inner.includes(`\`\`\`\n<@&${codeRole}>\n\`\`\``));
+  };
+  checkLayout(c.sent[0]);
   assert.deepEqual(c.sent[0].allowedMentions,{parse:[],users:[],roles:[bodyRole,codeRole,extraRole]});
   f.store.run("INSERT INTO jobs(id,kind,ref_id,status,created_at,channel_id) VALUES (?,'start',?,'DONE',?,'channel')",`start:${eid}`,eid,f.now());
   f.store.run("UPDATE events SET status='RUNNING',public_message_id=? WHERE id=?",message.id,eid);
+  const [previousAlert,previousCard]=message.components;
+  message.components=[{...previousCard,components:[previousAlert,...previousCard.components]}];
+  f.engine.configure(GUILD,OWNER,'mention_roles',[]);
   await transport.updateEvent(f.store.event(eid),{textOnly:true});
-  assert.equal(text(c.channel.lastEdit).join('\n').split(`<@&${bodyRole}>`).length-1,1);
-  assert.ok(text(c.channel.lastEdit).includes(`<@&${codeRole}> <@&${extraRole}>`));
+  checkLayout(c.channel.lastEdit);
   assert.deepEqual(c.channel.lastEdit.allowedMentions,{parse:[]});
 });
 

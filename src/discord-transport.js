@@ -19,6 +19,27 @@ export const deadline = ms => {const stamp=Math.floor(ms/1000);return `<t:${stam
 const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const roleAlertId=41001;
+function eventDescription(description, alertRoles) {
+  if (!alertRoles.size) return description;
+  let inCodeBlock = false;
+  const lines = [];
+  for (const line of description.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      inCodeBlock = !inCodeBlock;
+      lines.push(line);
+      continue;
+    }
+    const words = line.trim().split(/\s+/);
+    if (inCodeBlock || !words.every(word => /^<@&\d+>$/.test(word))) {
+      lines.push(line);
+      continue;
+    }
+    const others = words.filter(word => !alertRoles.has(word));
+    if (others.length === words.length) lines.push(line);
+    else if (others.length) lines.push(others.join(' '));
+  }
+  return lines.join('\n').trim();
+}
 const attachmentError=error=>[400,413].includes(error.status)||error.code==='IMAGE_UPLOAD_FAILED';
 // Discord excludes component-referenced uploads from Message.attachments.
 // Include Unfurled Media attachment_id values when retaining/replacing files.
@@ -94,7 +115,8 @@ export class DiscordTransport {
   }
   statistics(event){return {winners:event.winner_count,participants:Number(this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n),durationMs:event.duration_ms,claimMs:event.claim_ms};}
   publicEvent(event,notificationRoles=[],{image,stats=this.statistics(event)}={}) {
-    const roleMentions=[...new Set(notificationRoles)].map(id=>`<@&${id}>`),conditions=roleConditions(event);
+    const alertRoles=new Set(notificationRoles.map(id=>`<@&${id}>`)),conditions=roleConditions(event);
+    const mentions=[...alertRoles].join(' ');
     const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
     const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
     const details=statsText(stats,this.stats.design),closing=event.ends_at?`**참여 마감** · ${deadline(event.ends_at)}`:'';
@@ -102,16 +124,11 @@ export class DiscordTransport {
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ID: ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
-    const fixed=[roleMentions.join(' '),header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
-    const description=clip(event.description,Math.max(0,3900-fixed));
-    // Keep roles already mentioned in the description out of the separate alert line.
-    const plainDescription=description.replace(/```[\s\S]*?```|``[^`]*``|`[^`\r\n]*`/g,'');
-    const inlineMentions=new Set(plainDescription.match(/(?<!\\)<@&\d+>/g)||[]);
-    const mentions=roleMentions.filter(mention=>!inlineMentions.has(mention)).join(' ');
+    const fixed=[mentions,header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
+    const description=clip(eventDescription(event.description,alertRoles),Math.max(0,3900-fixed));
     const container=new ContainerBuilder().setAccentColor(eventColor(event.status));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header));
     if(description)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
-    if(mentions)container.addTextDisplayComponents(new TextDisplayBuilder().setId(roleAlertId).setContent(mentions));
     container.addSeparatorComponents(new SeparatorBuilder());
     if(image)container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${image.filename}`).setDescription(image.description)));
     else container.addTextDisplayComponents(new TextDisplayBuilder().setContent(details));
@@ -121,7 +138,8 @@ export class DiscordTransport {
     if(guidance)container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(guidance));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
     container.addActionRowComponents(...this.eventComponents(event));
-    return {flags:MessageFlags.IsComponentsV2,components:[container]};
+    const alert=mentions?new TextDisplayBuilder().setId(roleAlertId).setContent(mentions):null;
+    return {flags:MessageFlags.IsComponentsV2,components:alert?[alert,container]:[container]};
   }
   async eventMessage(event,roles=[],{message,textOnly=false,isCurrent=()=>true}={}){
     const stats=this.statistics(event),key=this.stats.key(stats),existing=messageAttachments(message),filename=statsFilename(key);

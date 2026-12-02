@@ -13,7 +13,7 @@ import { ModerationFlow } from './moderation.js';
 import { commandAction } from './commands.js';
 
 const requireThat = (condition,message) => { if (!condition) throw new UserError(message); };
-const ROLES = { manager_roles:'관리 역할',condition_roles:'조건에 사용할 역할 목록',blocked_roles:'공통 참여 금지 역할',mention_roles:'시작 알림 역할' };
+const ROLES = { manager_roles:'관리 역할',condition_roles:'조건에 사용할 역할 목록',blocked_roles:'공통 참여 금지 역할',mention_roles:'이벤트 알림 역할' };
 const parseInteger = value => /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
 const pageNumber = value => { const n=parseInteger(value || '0'); requireThat(Number.isSafeInteger(n)&&n>=0&&n<=50000,'페이지 번호가 잘못되었어요.'); return n; };
 const contentFromModal = i => readContent(i.fields.getTextInputValue('text'), [...(i.fields.getUploadedFiles('images')?.values() || [])]);
@@ -79,7 +79,7 @@ export function handler(engine,transport) {
     setup.requireReady(i.guildId,a);
     const settings=store.guild(i.guildId);
     return respond(i,payload(`**GiveON 관리자**\n공개 채널: ${settings.event_channel?`<#${settings.event_channel}>`:'미설정'}\n이벤트 승인 채널: ${settings.manager_channel?`<#${settings.manager_channel}>`:'미설정'}\n상품 전달 원문과 당첨자 인증 원문은 관리자 화면에 표시되지 않습니다.`,[
-      row(btn('ui:pending:0','승인 대기'),btn('host:list:0','주최 제한'),btn('ui:channels','설정')),
+      row(btn('ui:pending:0','승인 대기'),btn('host:list:0','주최 제한'),btn('ui:channels','설정'),btn('ui:roles:mention_roles','이벤트 알림 역할',ButtonStyle.Secondary)),
       row(btn('tpl:list:0','템플릿'),btn('ui:events:0','전체 이벤트'),btn('ui:issues:0','지급 결과 확인')),back(),
     ]));
   }
@@ -88,7 +88,8 @@ export function handler(engine,transport) {
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
     if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
-    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':''}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
+    const roleHint=key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':key==='mention_roles'?'\n이벤트가 시작될 때 카드 위에 멘션할 역할입니다. 모두 해제하면 시작 알림을 보내지 않습니다.':'';
+    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),
       roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary)),
@@ -350,7 +351,7 @@ export function handler(engine,transport) {
         engine.requireManager(i.guildId,a);
         return settingsView(i,a);
       }
-      if (action==='roles') return rolesView(i,a,arg);
+      if (action==='roles') return await rolesView(i,a,arg);
       if (action==='conditions') return await conditionView(i,a,arg);
       if (action==='conditionclear') {
         engine.clearConditions(i.guildId,a,arg);
