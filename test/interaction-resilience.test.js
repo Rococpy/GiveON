@@ -204,3 +204,31 @@ test('조작된 참여 조건 종류는 필드를 읽기 전에 안내 오류로
   try{await f.handle(forged);}finally{console.error=log;}
   assert.match(forged.replies.at(-1).content,/역할 조건을 확인/);assert.equal(errors.length,0);
 });
+
+test('비우기 버튼을 띄운 뒤 목록이 바뀌었거나 이전 버전 버튼이면 비우지 않고 현재 목록을 다시 보여준다',async t=>{
+  const f=setup(t),button=(reply,prefix)=>JSON.parse(flat(reply)).flatMap(r=>r.components||[]).map(c=>c.custom_id).find(id=>id?.startsWith(prefix));
+  f.engine.configure(GUILD,MANAGER,'mention_roles',[ALLOW_ROLE]);
+  const cleared=interaction(MANAGER,'ui:roleset:mention_roles',{values:[]},'select');await f.handle(cleared);
+  const clear=button(cleared.replies.at(-1),'ui:roleclear:mention_roles:');assert.ok(clear);
+  f.engine.configure(GUILD,MANAGER,'mention_roles',[DENY_ROLE]);
+  const stale=interaction(MANAGER,clear);await f.handle(stale);
+  assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[DENY_ROLE]);assert.match(stale.replies.at(-1).content,/다시 불러왔어요/);
+  const legacy=interaction(MANAGER,'ui:roleclear:mention_roles');await f.handle(legacy);assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[DENY_ROLE]);
+
+  const eid=await f.event({start:false});f.engine.replaceConditions(GUILD,HOST,eid,'allow_roles',[ALLOW_ROLE]);
+  const shown=interaction(HOST,`ui:condition:${eid}:allow_roles`,{values:[]},'select');await f.handle(shown);
+  const empty=button(shown.replies.at(-1),`ui:conditionempty:${eid}:allow_roles:`),both=button(shown.replies.at(-1),`ui:conditionclear:${eid}:`);
+  f.engine.replaceConditions(GUILD,HOST,eid,'deny_roles',[DENY_ROLE]);
+  const staleBoth=interaction(HOST,both);await f.handle(staleBoth);
+  assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);assert.match(staleBoth.replies.at(-1).content,/다시 불러왔어요/);
+  const stillValid=interaction(HOST,empty);await f.handle(stillValid);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
+  const legacyBoth=interaction(HOST,`ui:conditionclear:${eid}`);await f.handle(legacyBoth);assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);
+
+  const tid=f.engine.createTemplate(GUILD,MANAGER,'기본','문구');f.engine.updateTemplate(GUILD,MANAGER,tid,{allow_roles:[ALLOW_ROLE]});
+  const tpl=interaction(MANAGER,`tpl:roles:${tid}:allow_roles`,{values:[]},'select');await f.handle(tpl);
+  const tplEmpty=button(tpl.replies.at(-1),`tpl:rolesempty:${tid}:allow_roles:`);
+  f.engine.updateTemplate(GUILD,MANAGER,tid,{allow_roles:[DENY_ROLE]});
+  const staleTpl=interaction(MANAGER,tplEmpty);await f.handle(staleTpl);
+  assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).allow_roles),[DENY_ROLE]);assert.match(staleTpl.replies.at(-1).content,/다시 불러왔어요/);
+  for(const id of [clear,empty,both,tplEmpty])assert.ok(id.length<=100,id);
+});
