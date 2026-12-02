@@ -774,12 +774,17 @@ export class Engine {
   }
   // Gateway delivery or an interaction on the original can confirm an uncertain send.
   confirmPosted(guildId,kind,refId,message) {
-    if(!['start','winner'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
+    if(!['start','startAlert','winner'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
     const job=this.store.get("SELECT * FROM jobs WHERE id=? AND kind=? AND status IN ('SENDING','UNKNOWN')",`${kind}:${refId}`,kind);
     if(!job||job.channel_id!==message.channelId)return false;
     this.guard();
-    if(kind==='start'){const event=this.store.event(refId);if(event?.guild_id!==guildId||event.status!=='STARTING')return false;}
-    else {const claim=this.store.claim(refId),event=claim&&this.store.event(claim.event_id);if(event?.guild_id!==guildId||claim.status!=='ANNOUNCING')return false;}
+    if(kind==='winner'){
+      const claim=this.store.claim(refId),event=claim&&this.store.event(claim.event_id);
+      if(event?.guild_id!==guildId||claim.status!=='ANNOUNCING')return false;
+    }else{
+      const event=this.store.event(refId);
+      if(event?.guild_id!==guildId||(kind==='start'&&event.status!=='STARTING'))return false;
+    }
     this.finishJob(job,message);
     return true;
   }

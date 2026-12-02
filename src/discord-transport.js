@@ -63,10 +63,16 @@ const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setS
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 const startAlertLink = (guildId,channelId,messageId) => `[이벤트 보기](<https://discord.com/channels/${guildId}/${channelId}/${messageId}>)`;
 
-// Only the public original has the join/leave pair or the marked winner embed.
-// The same participant-list button also occurs in private menus and pagination.
+// A role-only alert has no visible identifier, so confirm it from its Gateway nonce.
+// For cards and winner notices, check the original components.
 export function confirmPublicNotice(engine,guildId,botId,message) {
   if(!guildId||!botId||message?.author?.id!==botId||message.webhookId||message.flags?.has?.(MessageFlags.Ephemeral))return;
+  const messageNonce=String(message.nonce||'');
+  if(/^[a-f0-9]{24}$/.test(messageNonce)&&/^\d{15,22}$/.test(message.channelId||'')&&/^<@&\d{15,22}>(?: <@&\d{15,22}>)*$/.test(message.content||'')){
+    const jobs=engine.store.all("SELECT id,ref_id FROM jobs WHERE kind='startAlert' AND channel_id=? AND status IN ('SENDING','UNKNOWN')",message.channelId);
+    const job=jobs.find(candidate=>nonce(candidate.id)===messageNonce);
+    if(job)return engine.confirmPosted(guildId,'startAlert',job.ref_id,message);
+  }
   for(const component of message.components||[]){
     const root=component.toJSON?.()??component;
     const rows=root.type===ComponentType.Container?root.components:[root];
@@ -347,11 +353,9 @@ export class DiscordTransport {
           const selected=JSON.parse(this.store.guild(event.guild_id).mention_roles);
           if(!selected.length)throw Object.assign(new Error('NOTICE_DISABLED'),{code:'NOTICE_DISABLED'});
           const mentions=selected.map(id=>`<@&${id}>`).join(' ');
-          const link=startAlertLink(event.guild_id,channelId,original.message_id);
           sending=true;
           return await channel.send({
-            content:`${mentions}\n새 이벤트가 시작됐어요. ${link}`,
-            flags:MessageFlags.SuppressEmbeds,
+            content:mentions,
             allowedMentions:{parse:[],roles:selected,users:[]},
             nonce:nonce(job.id),
             enforceNonce:true,
@@ -415,6 +419,7 @@ export class DiscordTransport {
     if(job.kind==='startAlert') {
       const original=this.store.get("SELECT message_id FROM jobs WHERE id=? AND status='DONE'",`start:${event.id}`);
       if(!original?.message_id)return null;
+      // Older sends may still need confirmation after upgrading.
       return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id),null,`\n새 이벤트가 시작됐어요. ${startAlertLink(event.guild_id,channel,original.message_id)}`);
     }
     if(job.kind==='bump')return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id));

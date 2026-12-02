@@ -133,9 +133,8 @@ test('이벤트 게시 후 별도 역할 알림을 한 번만 보내고 전송 �
   assert.equal(alerts().length,1);
   assert.deepEqual(alert.allowedMentions,{parse:[],roles:[role],users:[]});
   assert.equal(alert.channelId,card.channelId);
-  assert.match(alert.content,new RegExp(`^<@&${role}>\\n.*${card.id}`));
+  assert.equal(alert.content,`<@&${role}>`);
   assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',alertId).status,'UNKNOWN');
-  delete alert.nonce;
   f.advance(60_001);
   await f.engine.processJobs();
   assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',alertId).status,'DONE');

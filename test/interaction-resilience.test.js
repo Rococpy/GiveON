@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { ContainerBuilder,MessageFlags,MessageFlagsBitField,PermissionFlagsBits } from 'discord.js';
 import { fixture,actor,interaction,displayedButton,GUILD,HOST,MANAGER,MANAGER_ROLE,ALLOW_ROLE,DENY_ROLE } from './helpers.js';
 import { handler } from '../src/interactions.js';
@@ -124,6 +125,20 @@ test('당첨 안내 전송 결과가 불명확해도 수령 버튼을 누르면 
   assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`winner:${claim.id}`).status,'DONE');
   assert.equal(f.store.claim(claim.id).status,'DELIVERED');
   assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`winnerDeadline:${claim.id}`).status,'PENDING');
+});
+
+test('역할 멘션만 있는 알림은 원래 채널에서 받은 Discord nonce로 전송 완료를 확인한다',async t=>{
+  const f=setup(t),eid=await f.event(),receive=replyHandler(f.engine,f.transport,{user:{id:BOT}});
+  const jobId=`startAlert:${eid}`,getStatus=()=>f.store.get('SELECT status FROM jobs WHERE id=?',jobId).status;
+  f.store.queue('startAlert',eid,f.now());
+  f.store.run("UPDATE jobs SET status='UNKNOWN',channel_id=? WHERE id=?",CHANNEL,jobId);
+  const message={id:MESSAGE,guildId:GUILD,channelId:CHANNEL,author:{id:BOT,bot:true},content:`<@&${ALLOW_ROLE}> <@&${DENY_ROLE}>`,nonce:createHash('sha256').update(jobId).digest('hex').slice(0,24)};
+  await receive({...message,channelId:'100000000000099'});
+  await receive({...message,nonce:'f'.repeat(24)});
+  assert.equal(getStatus(),'UNKNOWN');
+  await receive(message);
+  assert.equal(getStatus(),'DONE');
+  assert.equal(f.store.get('SELECT message_id FROM jobs WHERE id=?',jobId).message_id,MESSAGE);
 });
 
 test('입력창을 여는 버튼은 상호작용에 담긴 멤버 정보로 바로 열고, 제출할 때 다시 조회한다',async t=>{
