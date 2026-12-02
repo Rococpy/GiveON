@@ -108,11 +108,12 @@ export class DiscordTransport {
   }
   async participantNames(guildId,userIds) {
     if(!userIds.length)return [];
-    const guild=await this.client.guilds.fetch(guildId);
+    const guild=await this.client.guilds.fetch(guildId).catch(()=>null);
+    if(!guild)return userIds.map(()=>null);
     return Promise.all(userIds.map(async id=>{
       const member=guild.members.cache.get(id)||await guild.members.fetch(id).catch(()=>null);
       const user=member?.user||this.client.users?.cache?.get(id);
-      return member?.displayName||user?.globalName||user?.username||'알 수 없는 사용자';
+      return member?.displayName||user?.globalName||user?.username||null;
     }));
   }
   eventStatus(event) {

@@ -53,6 +53,7 @@ export function fixture(t, suppliedStore, {productionLimits=false}={}) {
   const transport = {
     sends: 0, behavior: 'success', notifyBehavior: 'success',
     async member(gid, uid) { return members.get(uid) || null; },
+    async participantNames(gid, ids) { return ids.map(() => null); },
     async roles(gid, ids) { return ids.map(id => ({ id,name:`역할 ${id}` })); },
     async prepareDM() { return 'test-dm'; },
     async sendPrize(channelId, event, claim, payload) {

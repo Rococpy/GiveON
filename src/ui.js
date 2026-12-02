@@ -112,9 +112,15 @@ export function listView(title,rows,page,prefix,optionPrefix,format) {
   nav.push(btn('ui:home','닫기',ButtonStyle.Secondary)); components.push(row(...nav));
   return payload(`**${title} · ${page+1}페이지**\n${shown.length ? '아래 목록에서 선택하세요.' : '표시할 항목이 없어요.'}`,components);
 }
-export function participantsView(event,people) {
+export function participantsView(event,people,names=[]) {
   const safe=value=>escapeMarkdown(String(value).replace(/[<>\r\n]/g,' '));
-  const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${/^\d{15,22}$/.test(id)?`<@${id}>`:'알 수 없는 사용자'}`);
+  const lines=people.users.map((id,index)=>{
+    const number=people.page*PARTICIPANTS_PER_PAGE+index+1;
+    if(!/^\d{15,22}$/.test(id))return `${number}. 사용자 정보 확인 불가`;
+    const name=clip(names[index],64).replace(/[<>\r\n]/g,' ').trim();
+    const label=name?`@${safe(name).replace(/[\[\]]/g,'\\$&')}`:`사용자 ID ${id}`;
+    return `${number}. [${label}](https://discord.com/users/${id})`;
+  });
   const card=new ContainerBuilder().setAccentColor(eventColor(event.status))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**`))
     .addSeparatorComponents(new SeparatorBuilder())
