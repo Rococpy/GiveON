@@ -27,13 +27,13 @@ test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 �
   assert.equal(view.flags,MessageFlags.IsComponentsV2);assert.equal(view.content,null);assert.equal(view.components[0].toJSON().type,17);
   assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
   assert.equal(copy.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
-  assert.ok(copy.includes(`1. [@서버 회원 1](https://discord.com/users/${users[0].userId})\n`));
-  assert.ok(copy.includes(`15. [@서버 회원 15](https://discord.com/users/${users[14].userId})`));
+  assert.ok(copy.includes(`1. **@서버 회원 1** · [프로필](https://discord.com/users/${users[0].userId})\n`));
+  assert.ok(copy.includes(`15. **@서버 회원 15** · [프로필](https://discord.com/users/${users[14].userId})`));
   assert.deepEqual(view.embeds,[]);assert.doesNotMatch(JSON.stringify(view),/상품 목록|이벤트 취소|상품-/);
   assert.deepEqual(view.allowedMentions,{parse:[]});assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,false);
   const second=request(viewer,eid,1,true,true);await handle(second);assert.equal(second.updated,true);assert.equal(second.flags,undefined);
-  assert.match(text(second.replies[0]),/총 32명 · 2\/3페이지/);assert.match(text(second.replies[0]),/16\. \[@서버 회원 16\]/);assert.match(text(second.replies[0]),/30\. \[@서버 회원 30\]/);
-  const third=request(viewer,eid,2,true,true);await handle(third);assert.match(text(third.replies[0]),/31\. \[@서버 회원 31\].*\n32\. \[@서버 회원 32\]/);assert.equal(buttons(third.replies[0])[1].disabled,true);
+  assert.match(text(second.replies[0]),/총 32명 · 2\/3페이지/);assert.match(text(second.replies[0]),/16\. \*\*@서버 회원 16\*\*/);assert.match(text(second.replies[0]),/30\. \*\*@서버 회원 30\*\*/);
+  const third=request(viewer,eid,2,true,true);await handle(third);assert.match(text(third.replies[0]),/31\. \*\*@서버 회원 31\*\*.*\n32\. \*\*@서버 회원 32\*\*/);assert.equal(buttons(third.replies[0])[1].disabled,true);
   assert.deepEqual(lookups,[users.slice(0,15),users.slice(15,30),users.slice(30)].map(page=>page.map(user=>user.userId)));
   const publicButtons=new DiscordTransport({},f.store,f.encryption).eventComponents(f.store.event(eid))[0].toJSON().components;
   assert.deepEqual(publicButtons.map(button=>button.label),['참여','참여 취소','참가자 목록']);assert.equal(publicButtons[2].custom_id,`ui:participants:${eid}:0`);
@@ -85,8 +85,8 @@ test('목록은 검증한 사용자 프로필만 연결하며 이름을 조회�
   assert.ok(text(view).length<4000);assert.doesNotMatch(text(view),/<@123>/);assert.match(text(view),/\\\*/);assert.equal([...text(view).matchAll(/https:\/\/discord\.com\/users\/\d{15,22}/g)].length,15);assert.deepEqual(view.allowedMentions,{parse:[]});
   const [nick,missing]=users;
   const escaped=participantsView(f.store.event(eid),{total:2,page:0,pages:1,users:[nick.userId,missing.userId]},['][이름]',null]);
-  assert.ok(text(escaped).includes(`[@\\]\\[이름\\]](https://discord.com/users/${nick.userId})`));
-  assert.ok(text(escaped).includes(`[사용자 ID ${missing.userId}](https://discord.com/users/${missing.userId})`));
+  assert.ok(text(escaped).includes(`**@\\]\\[이름\\]** · [프로필](https://discord.com/users/${nick.userId})`));
+  assert.ok(text(escaped).includes(`**사용자 ID ${missing.userId}** · [프로필](https://discord.com/users/${missing.userId})`));
   assert.doesNotMatch(text(participantsView(f.store.event(eid),{total:1,page:0,pages:1,users:['<@123>']})),/<@123>/);
   f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
   const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);

@@ -119,7 +119,7 @@ export function participantsView(event,people,names=[]) {
     if(!/^\d{15,22}$/.test(id))return `${number}. 사용자 정보 확인 불가`;
     const name=clip(names[index],64).replace(/[<>\r\n]/g,' ').trim();
     const label=name?`@${safe(name).replace(/[\[\]]/g,'\\$&')}`:`사용자 ID ${id}`;
-    return `${number}. [${label}](https://discord.com/users/${id})`;
+    return `${number}. **${label}** · [프로필](https://discord.com/users/${id})`;
   });
   const card=new ContainerBuilder().setAccentColor(eventColor(event.status))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**`))
