@@ -74,7 +74,7 @@ test('setting은 초기설정 게시 완료 후 지정 관리자에게만 비공
   f.store.run("UPDATE panels SET state='READY' WHERE guild_id=?",GUILD);
   const allowed=request(MANAGER,'setting',{},'chat');await f.handle(allowed);assert.match(allowed.replies[0].content,/GiveON 관리자/);assert.equal(allowed.deferOptions.flags,MessageFlags.Ephemeral);
   const adminButtons=allowed.replies[0].components.flatMap(r=>r.toJSON().components||[]);
-  assert.equal(adminButtons.some(b=>b.custom_id==='ui:roles:mention_roles'),false);assert.equal(adminButtons.find(b=>b.custom_id==='ui:issues:0').label,'지급 검증');
+  assert.equal(adminButtons.some(b=>b.custom_id==='ui:roles:mention_roles'),false);assert.equal(adminButtons.find(b=>b.custom_id==='ui:issues:0').label,'지급 누락 확인');
   const roles=request(MANAGER,'ui:settingskind',{values:['mention_roles']},'select',true);await f.handle(roles);
   assert.match(roles.replies[0].content,/게시된 뒤 별도 메시지로 멘션/);
   assert.ok(roles.replies[0].components.some(r=>r.toJSON().components[0].custom_id==='ui:roleset:mention_roles'));

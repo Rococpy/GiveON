@@ -85,14 +85,14 @@ export function handler(engine,transport) {
     }
     const records=store.all(`SELECT c.id,e.title,c.slot,c.status FROM claims c JOIN events e ON c.event_id=e.id WHERE ${clauses.join(' AND ')} ORDER BY c.created_at DESC,c.id DESC LIMIT 21 OFFSET ?`,...args,page*20);
     const prefix=mode==='eventclaims'?`ui:eventclaims:${eid}`:`ui:${mode}`;
-    return respond(i,listView({wins:'내 당첨',reviews:'내 이벤트 인증 검수 대기',issues:'지급 검증 대기',eventclaims:'이벤트 당첨 관리'}[mode],records,page,prefix,`pick:claim:${mode==='wins'?'own':mode==='reviews'?'reviewer':'manager'}`,c=>`${c.slot}번 · ${statuses[c.status]}`));
+    return respond(i,listView({wins:'내 당첨',reviews:'내 이벤트 인증 검수 대기',issues:'지급 누락 확인',eventclaims:'이벤트 당첨 관리'}[mode],records,page,prefix,`pick:claim:${mode==='wins'?'own':mode==='reviews'?'reviewer':'manager'}`,c=>`${c.slot}번 · ${statuses[c.status]}`));
   }
   function adminView(i,a) {
     setup.requireReady(i.guildId,a);
     const settings=store.guild(i.guildId);
     return respond(i,payload(`**GiveON 관리자**\n공개 채널: ${settings.event_channel?`<#${settings.event_channel}>`:'미설정'}\n이벤트 승인 채널: ${settings.manager_channel?`<#${settings.manager_channel}>`:'미설정'}\n상품 전달 원문과 당첨자 인증 원문은 관리자 화면에 표시되지 않습니다.`,[
       row(btn('ui:pending:0','승인 대기'),btn('host:list:0','주최 제한'),btn('ui:channels','설정')),
-      row(btn('tpl:list:0','템플릿'),btn('ui:events:0','전체 이벤트'),btn('ui:issues:0','지급 검증')),back(),
+      row(btn('tpl:list:0','템플릿'),btn('ui:events:0','전체 이벤트'),btn('ui:issues:0','지급 누락 확인')),back(),
     ]));
   }
   function settingsView(i,a,key='condition_roles',notice='',confirmClear=false) {
