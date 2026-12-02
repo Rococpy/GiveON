@@ -146,6 +146,7 @@ test('기존 공개 이벤트는 같은 메시지에서 임베드를 제거하�
   const f=fixture(t),c=clientFixture(),eid=await f.event({start:false}),event=f.store.event(eid);
   f.store.run("INSERT INTO jobs(id,kind,ref_id,status,created_at,channel_id) VALUES (?,'start',?,'DONE',?,'channel')",`start:${eid}`,eid,Date.now());
   c.history.set('old',{id:'old',content:`<@${HOST.userId}> <@&100000000000030>`,author:c.client.user,embeds:[],components:[]});
+  f.store.run("UPDATE events SET public_message_id='old',status='RUNNING' WHERE id=?",eid);
   await new DiscordTransport(c.client,f.store,f.encryption).updateEvent({...event,public_message_id:'old'});
   assert.equal(c.channel.lastEdit.flags,MessageFlags.IsComponentsV2);assert.deepEqual(c.channel.lastEdit.embeds,[]);assert.equal(c.channel.lastEdit.content,null);
   const body=JSON.stringify(c.channel.lastEdit.components);assert.equal(body.split(`<@${HOST.userId}>`).length-1,1);assert.ok(body.includes('<@&100000000000030>'));

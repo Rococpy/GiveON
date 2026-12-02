@@ -12,6 +12,8 @@ export function config(env = process.env) {
   if (!/^[a-fA-F0-9]{64}$/.test(env.DATA_KEY ?? '')) throw new Error('DATA_KEY에 32바이트 키를 설정해주세요. npm run keygen');
   if (env.DEV_GUILD_ID && !snowflake.test(env.DEV_GUILD_ID)) throw new Error('DEV_GUILD_ID를 확인해주세요.');
   const databaseDriver=(env.DB_DRIVER||'sqlite').toLowerCase();
+  const intervalMs=Number(env.PUBLIC_EVENT_UPDATE_MS||2000),concurrency=Number(env.PUBLIC_EVENT_UPDATE_CONCURRENCY||2);
+  if(!Number.isInteger(intervalMs)||intervalMs<1000||intervalMs>2000||!Number.isInteger(concurrency)||concurrency<1||concurrency>4)throw new Error('공개 메시지 갱신 간격은 1000~2000ms, 동시 갱신 수는 1~4로 설정해주세요.');
   if(!['sqlite','mysql'].includes(databaseDriver))throw new Error('DB_DRIVER는 sqlite 또는 mysql이어야 합니다.');
   let mysql;
   if(databaseDriver==='mysql'){
@@ -27,6 +29,7 @@ export function config(env = process.env) {
     key: Buffer.from(env.DATA_KEY, 'hex'),
     databasePath: resolve(env.DATABASE_PATH || './data/giveaway.sqlite'),
     databaseDriver,mysql,
+    publicUpdates:{intervalMs,concurrency},
     devGuildId: env.DEV_GUILD_ID || undefined,
   };
 }

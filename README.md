@@ -303,6 +303,8 @@ npm audit --omit=dev
 초기설정과 관리 역할 지정은 Discord 서버에 봇을 추가하는 기준인 MANAGE_GUILD(서버 관리)에 맞춥니다. 서버 소유자와 Administrator도 포함합니다. 채널 관리 권한만 있거나 GiveON의 지정 관리 역할만 있는 경우 초기설정은 실행할 수 없으며, 지정 관리 역할의 일반 이벤트 운영 권한은 유지됩니다.
 ## 관리 및 문의
 
+공개 이벤트의 당첨 예정 인원·참여 인원·진행 시간·수령 제한은 2×2 통계 카드로 표시합니다. Components V2의 나머지 영역은 네이티브 컴포넌트를 유지하고, 이미지 장애 시 텍스트로 대체합니다. 참여 저장과 응답은 이미지 갱신을 기다리지 않습니다. 설정·폰트 라이선스·캐시·성능 측정·미리보기 생성은 [통계 UI 문서](docs/STATS-UI.md)를 참고하세요.
+
 - 개발·유지보수: [kjheeee](https://github.com/kjheeee) · [Rococpy](https://www.rococpy.com/)
 - 공식 서비스 문의·개인정보 삭제 요청: [support@rococpy.com](mailto:support@rococpy.com)
 - 직접 설치한 봇의 문의·데이터 요청은 해당 운영자에게 전달해주세요. 공식 서비스 정책은 개별 설치 운영자의 정책을 대신하지 않습니다.

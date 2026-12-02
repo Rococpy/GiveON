@@ -10,11 +10,12 @@ import { PanelPublisher } from './panel.js';
 import { replyHandler } from './replies.js';
 import { shutdownResources } from './shutdown.js';
 
-let store, client, heartbeat, scheduler, token, stopping = false;
+let store, client, engine, heartbeat, scheduler, token, stopping = false;
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
   clearInterval(heartbeat); clearInterval(scheduler);
+  engine?.stopPublicUpdates();
   // 실행 중인 작업은 SENDING/PREPARING으로 보존하여 다음 실행에서 복구합니다.
   await shutdownResources({client,store,token,code});
 }
@@ -34,12 +35,13 @@ try {
     makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 0 }) });
   const transport = new DiscordTransport(client, store, encryption);
   transport.panel = new PanelPublisher(client, store);
-  const engine = new Engine(store, encryption, transport, { owners: settings.owners, guard });
+  engine = new Engine(store, encryption, transport, { owners: settings.owners, guard,publicUpdates:settings.publicUpdates });
   engine.recover();
   client.on(Events.InteractionCreate, handler(engine, transport));
   client.on(Events.MessageCreate,replyHandler(engine,transport,client));
   client.on(Events.Error, () => console.error('Discord 연결 오류. 토큰·네트워크·권한을 확인해주세요.'));
   client.once(Events.ClientReady, async ready => {
+    engine.startPublicUpdates();
     console.log(`${ready.user.tag} 준비 완료. ${settings.databaseDriver==='mysql'?'MySQL':'SQLite'} 이벤트 관리 시작 · PID ${process.pid}`);
     const run = () => engine.tick().catch(() => console.error('이벤트 처리 지연. 서버 접근 권한·네트워크·DB 상태를 확인해주세요.'));
     await run();

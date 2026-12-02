@@ -44,7 +44,7 @@ test('심사·상세는 상품명 공개 범위를 지키면서 긴 조건과 �
 test('처리된 심사는 상태 색상과 완료 표시를 쓰고 빈 인증·승인 버튼을 다시 표시하지 않는다',async t=>{
   const f=fixture(t),eid=await f.event({start:false}),transport=new DiscordTransport({},f.store,f.encryption);
   const body=transport.applicationView({...f.store.event(eid),status:'CANCELLED'}),data=body.embeds[0].toJSON();
-  assert.equal(data.color,messageColors.ended);assert.match(data.title,/취소됨/);assert.equal(data.fields.some(f=>f.name==='인증 안내'),false);
+  assert.equal(data.color,messageColors.error);assert.match(data.title,/취소됨/);assert.equal(data.fields.some(f=>f.name==='인증 안내'),false);
   assert.deepEqual(body.components[0].toJSON().components.map(c=>c.custom_id),[`ui:manageevent:${eid}`]);
   assert.equal(transport.publicEvent({...f.store.event(eid),status:'COMPLETED'}).components.at(-1).toJSON().accent_color,messageColors.ended);
 });

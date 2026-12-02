@@ -1,10 +1,11 @@
 import { productInfo,productNameLabel } from './delivery.js';
 
-export const messageColors={active:0x18e979,pending:0xfee75c,ended:0x99aab5,error:0xed4245,info:0x5865f2};
+export const messageColors={active:0x57f287,pending:0xfee75c,ended:0x949ba4,error:0xed4245,info:0x5865f2};
 export function eventColor(status){
-  if(['REJECTED','DENIED','DELIVERY_FAILED','DELIVERY_UNKNOWN'].includes(status))return messageColors.error;
-  if(['COMPLETED','CANCELLED','EXPIRED'].includes(status))return messageColors.ended;
-  if(['DRAFT','PENDING','REVIEW','SUBMITTING'].includes(status))return messageColors.pending;
+  if(['CANCELLED','REJECTED','DENIED','DELIVERY_FAILED','DELIVERY_UNKNOWN'].includes(status))return messageColors.error;
+  if(['COMPLETED','EXPIRED'].includes(status))return messageColors.ended;
+  if(['DRAFT','PENDING','STARTING','REVIEW','SUBMITTING'].includes(status))return messageColors.pending;
+  if(status==='DRAWN')return messageColors.info;
   return messageColors.active;
 }
 export function clip(value,max){

@@ -3,6 +3,7 @@ import { draw } from './draw.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
 import { DEFAULT_TIME_LIMITS,timeRangeText } from './time-limits.js';
 import { DEFAULT_APPLICATION_LIMITS,APPLICATION_LIMIT_RANGES,attachmentBytes } from './application-limits.js';
+import { EventUpdates } from './event-updates.js';
 
 export const PROOF_MS = 5 * 60_000;
 export const PARTICIPANTS_PER_PAGE = 15;
@@ -15,12 +16,21 @@ const id = () => randomBytes(8).toString('hex');
 const activeClaim = "status NOT IN ('EXPIRED','DENIED','DELIVERED')";
 
 export class Engine {
-  constructor(store, vault, transport, { owners = [], now = Date.now, guard = () => {}, rng } = {}) {
+  constructor(store, vault, transport, { owners = [], now = Date.now, guard = () => {}, rng, publicUpdates={} } = {}) {
     Object.assign(this, { store, vault, transport, owners, now, guard, rng });
     this.drawing = new Set();
     this.dirty = new Set();
     this.ticking = false;
+    transport.guard=guard;
+    this.eventUpdates=new EventUpdates({...publicUpdates,now,settled:eventId=>this.dirty.delete(eventId),terminal:eventId=>['COMPLETED','CANCELLED','REJECTED'].includes(this.store.event(eventId)?.status),update:async(eventId,context)=>{
+      this.guard();const event=this.store.event(eventId);this.queueApplicationUpdate(eventId);
+      if(!event?.public_message_id)return {remove:true};
+      return this.transport.updateEvent(event,context);
+    }});
   }
+  markDirty(eventId,urgent=true){this.dirty.add(eventId);this.eventUpdates.mark(eventId,urgent);}
+  startPublicUpdates(){this.eventUpdates.start();}
+  stopPublicUpdates(){this.eventUpdates.stop();this.transport.stats?.close();this.transport.publicViews?.clear();}
   serverAdmin(guildId,actor) { return actor?.adminGuildIds?.includes(guildId)===true; }
   noticesEnabled(userId){return this.store.get('SELECT enabled FROM notification_prefs WHERE user_id=?',userId)?.enabled!==0;}
   setNotices(actor,enabled){
@@ -439,15 +449,15 @@ export class Engine {
     if (event.status !== 'RUNNING' || event.ends_at <= this.now()) fail('참여가 마감된 이벤트예요.');
     if (!this.eligibility(event, actor)) fail('이 이벤트의 참여 조건을 충족하지 못했어요.');
     const result = this.store.run('INSERT OR IGNORE INTO entries(event_id,user_id,joined_at) VALUES (?,?,?)', eventId, actor.userId, this.now());
-    this.dirty.add(eventId);
+    if(result.changes)this.markDirty(eventId,false);
     return Boolean(result.changes);
   }
   leave(guildId, actor, eventId) {
     this.guard();
     const event = this.event(eventId, guildId);
     if (event.status !== 'RUNNING' || event.ends_at <= this.now()) fail('참여 마감 전까지만 취소할 수 있어요.');
-    this.store.run('DELETE FROM entries WHERE event_id=? AND user_id=?', eventId, actor.userId);
-    this.dirty.add(eventId);
+    const result=this.store.run('DELETE FROM entries WHERE event_id=? AND user_id=?', eventId, actor.userId);
+    if(result.changes)this.markDirty(eventId,false);
   }
   async fillVacancies(eventId) {
     if (this.drawing.has(eventId)) return;
@@ -486,7 +496,7 @@ export class Engine {
           this.store.audit(eventId, claimId, 'DRAWN', winner, this.now());
         }
       });
-      this.dirty.add(eventId);
+      this.markDirty(eventId);
       this.closeIfDone(eventId);
     } finally { this.drawing.delete(eventId); }
   }
@@ -617,7 +627,7 @@ export class Engine {
       this.store.queue('received', claimId, this.now());
       this.store.queue('hostReceived',claimId,this.now());
     });
-    this.dirty.add(claim.event_id);
+    this.markDirty(claim.event_id);
     this.closeIfDone(claim.event_id);
   }
   async reconcile(guildId, actor, claimId) {
@@ -676,7 +686,7 @@ export class Engine {
       else this.store.run("UPDATE jobs SET status='DONE',error_code='CANCELLED_BEFORE_PUBLICATION' WHERE ref_id=? AND kind='hostCreated' AND status='PENDING'",eventId);
       this.queueApplicationUpdate(eventId);
     });
-    this.dirty.add(eventId);
+    this.markDirty(eventId);
   }
   direct(eventId,slot) {return isDirect(this.store,eventId,slot);}
   deliverySummary(eventId){return deliverySummary(this.store,eventId);}
@@ -721,7 +731,7 @@ export class Engine {
     if (this.store.get("SELECT slot FROM prizes WHERE event_id=? AND status IN ('AVAILABLE','ASSIGNED') LIMIT 1", eventId)) return;
     this.store.run("UPDATE events SET status='COMPLETED' WHERE id=?", eventId);
     this.store.queue('closed', eventId, this.now());
-    this.dirty.add(eventId);
+    this.markDirty(eventId);
   }
   recover() {
     this.guard();
@@ -735,7 +745,7 @@ export class Engine {
     this.store.run("UPDATE jobs SET status='UNKNOWN' WHERE status='SENDING'");
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='REVIEW' AND proof IS NOT NULL"))this.store.queue('proof',claim.id,this.now(),`:host:${claim.proof_version}`);
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='SUBMITTING' AND feedback IS NOT NULL"))this.store.queue('rework',claim.id,this.now(),`:dm:${claim.proof_version}`);
-    for (const row of this.store.all('SELECT id FROM events WHERE public_message_id IS NOT NULL')) this.dirty.add(row.id);
+    for (const row of this.store.all('SELECT id FROM events WHERE public_message_id IS NOT NULL')) this.markDirty(row.id);
     for(const job of this.store.all("SELECT ref_id FROM jobs WHERE kind='application' AND message_id IS NOT NULL"))this.queueApplicationUpdate(job.ref_id);
   }
   queueApplicationUpdate(eventId) {
@@ -767,14 +777,14 @@ export class Engine {
         if (event.status === 'STARTING') this.store.run("UPDATE events SET status='RUNNING' WHERE id=?", event.id);
         if (event.status === 'CANCELLED') this.store.queue('closed',event.id,this.now());
         this.store.queue('hostStarted',event.id,this.now());
-        this.dirty.add(event.id);
+        this.markDirty(event.id);
       }
       if(job.kind==='bump') {
         const oldId=job.id.split(':')[2];
         this.store.run('UPDATE events SET public_message_id=? WHERE id=?',message.id,job.ref_id);
         this.store.queue('retireEvent',job.ref_id,this.now(),`:${oldId}`);
         this.store.run('UPDATE jobs SET channel_id=?,message_id=? WHERE id=?',message.channelId,oldId,`retireEvent:${job.ref_id}:${oldId}`);
-        this.dirty.add(job.ref_id);
+        this.markDirty(job.ref_id);
       }
       if(['application','start','bump'].includes(job.kind))this.queueApplicationUpdate(job.ref_id);
       if (job.kind === 'winner') {
@@ -847,7 +857,9 @@ export class Engine {
       for (const claim of this.store.all(`SELECT id FROM claims WHERE
         (status='CLAIMABLE' AND claim_deadline<=?) OR (status='SUBMITTING' AND submit_deadline<=?)
         OR (status='UPLOADING' AND upload_until<=?)`, this.now(), this.now(), this.now())) this.expireClaim(claim.id);
+      const ended=this.store.all("SELECT id FROM events WHERE status='RUNNING' AND ends_at<=?",this.now());
       this.store.run("UPDATE events SET status='DRAWN' WHERE status='RUNNING' AND ends_at<=?", this.now());
+      for(const event of ended)this.markDirty(event.id,true);
       for (const event of this.store.all("SELECT id FROM events WHERE status='DRAWN'")) {
         try { await this.fillVacancies(event.id); }
         catch {
@@ -864,13 +876,9 @@ export class Engine {
         } catch { /* 결과 불명인 상품은 확인될 때까지 지급·리롤하지 않습니다. */ }
       }
       await this.processJobs();
-      for (const eventId of this.dirty) {
-        const event = this.store.event(eventId);
-        this.queueApplicationUpdate(eventId);
-        if (!event?.public_message_id) { this.dirty.delete(eventId); continue; }
-        try { await this.transport.updateEvent(event); this.dirty.delete(eventId); }
-        catch { /* 공개 상태 갱신은 다음 주기에 재시도합니다. */ }
-      }
+      for(const eventId of this.dirty)if(!this.eventUpdates.pending(eventId))this.eventUpdates.mark(eventId,true);
+      if(this.eventUpdates.enabled)void this.eventUpdates.flush().catch(()=>{});
+      else await this.eventUpdates.flush({force:true});
     } finally { this.ticking = false; }
   }
 }

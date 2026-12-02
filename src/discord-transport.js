@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,MediaGalleryBuilder,MediaGalleryItemBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
 import { eventTimesText } from './time-limits.js';
 import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary } from './message-format.js';
+import { StatsCards,statsText,statsFilename,isStatsAttachment } from './stats-card.js';
 
 export const statuses = {
   DRAFT: '초안', PENDING: '승인 대기', STARTING: '시작 게시 대기', RUNNING: '참여 중', DRAWN: '추첨 완료·수령 진행',
@@ -17,6 +18,8 @@ export const time = ms => `<t:${Math.floor(ms / 1000)}:R>`;
 export const deadline = ms => {const stamp=Math.floor(ms/1000);return `<t:${stamp}:D> <t:${stamp}:T> (${time(ms)})`;};
 const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
+const roleAlertId=41001;
+const attachmentError=error=>[400,413].includes(error.status)||error.code==='IMAGE_UPLOAD_FAILED';
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 
@@ -27,7 +30,8 @@ function markDefinite(error) {
 }
 
 export class DiscordTransport {
-  constructor(client, store, vault) { Object.assign(this, { client, store, vault }); }
+  constructor(client, store, vault,{stats}={}) { Object.assign(this, { client, store, vault });this.stats=stats||new StatsCards();this.publicViews=new Map();this.publicLocks=new Map(); }
+  async publicLock(id,work){const previous=this.publicLocks.get(id)||Promise.resolve();let release;const gate=new Promise(resolve=>{release=resolve;});this.publicLocks.set(id,gate);await previous;try{return await work();}finally{release();if(this.publicLocks.get(id)===gate)this.publicLocks.delete(id);}}
   async roles(guildId,ids) {
     if(!ids.length) return [];
     const guild=await this.client.guilds.fetch(guildId),roles=await guild.roles.fetch();
@@ -67,27 +71,45 @@ export class DiscordTransport {
     return embed;
   }
   eventComponents(event) {
-    const disabled = event.status !== 'RUNNING' && event.status !== 'STARTING';
-    return [row(button(`join:${event.id}`, '참여', ButtonStyle.Success).setDisabled(disabled), button(`leave:${event.id}`, '참여 취소', ButtonStyle.Secondary).setDisabled(disabled),button(`ui:participants:${event.id}:0`,'참가자 목록',ButtonStyle.Secondary))];
+    const disabled = event.status !== 'RUNNING';
+    return [row(button(`join:${event.id}`, '참여', ButtonStyle.Success).setDisabled(disabled), button(`leave:${event.id}`, '참여 취소', ButtonStyle.Secondary).setDisabled(disabled),button(`ui:participants:${event.id}:0`,'참가자 목록',ButtonStyle.Secondary).setDisabled(false))];
   }
-  publicEvent(event,notificationRoles=[]) {
-    const entries=this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n;
+  statistics(event){return {winners:event.winner_count,participants:Number(this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n),durationMs:event.duration_ms,claimMs:event.claim_ms};}
+  publicEvent(event,notificationRoles=[],{image,stats=this.statistics(event)}={}) {
     const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event);
-    const header=`## ${event.title}\n-# ${this.eventStatus(event)} · 주최자 <@${event.owner_id}>`;
-    const details=`**당첨 / 참여** ${event.winner_count}명 / ${entries}명\n**진행 / 수령** ${eventTimesText(event)}${event.ends_at?`\n**참여 마감** ${deadline(event.ends_at)}`:''}`;
-    const products=`### 상품\n${productSummary(this.store,this.vault,event)}`;
+    const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
+    const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
+    const details=statsText(stats,this.stats.design),closing=event.ends_at?`**참여 마감** · ${deadline(event.ends_at)}`:'';
+    const products=`### 상품 (${event.winner_count}개)\n${productSummary(this.store,this.vault,event)}`;
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
-    const footer=`-# 이벤트 ${event.id}`;
+    const footer=`-# 이벤트 ID: ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
-    const fixed=[mentions,header,details,products,guidance,footer].reduce((n,s)=>n+s.length,0);
+    const fixed=[mentions,header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
     const description=clip(event.description,Math.max(0,3900-fixed));
     const container=new ContainerBuilder().setAccentColor(eventColor(event.status));
-    for(const [index,text]of [header,description,details,products,guidance,footer].filter(Boolean).entries()){
-      if(index>1&&text!==footer)container.addSeparatorComponents(new SeparatorBuilder());
-      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
-    }
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header));
+    if(description)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
+    if(mentions)container.addTextDisplayComponents(new TextDisplayBuilder().setId(roleAlertId).setContent(mentions));
+    container.addSeparatorComponents(new SeparatorBuilder());
+    if(image)container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${image.filename}`).setDescription(image.description)));
+    else container.addTextDisplayComponents(new TextDisplayBuilder().setContent(details));
+    if(closing)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(closing));
+    container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(products));
+    if(event.winner_count>5)container.addActionRowComponents(row(button(`ui:products:${event.id}:0`,'전체 상품 보기',ButtonStyle.Secondary)));
+    if(guidance)container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(guidance));
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
     container.addActionRowComponents(...this.eventComponents(event));
-    return {flags:MessageFlags.IsComponentsV2,components:[...(mentions?[new TextDisplayBuilder().setContent(mentions)]:[]),container]};
+    return {flags:MessageFlags.IsComponentsV2,components:[container]};
+  }
+  async eventMessage(event,roles=[],{message,textOnly=false,isCurrent=()=>true}={}){
+    const stats=this.statistics(event),key=this.stats.key(stats),existing=Array.from(message?.attachments?.values?.()||[]),filename=statsFilename(key);
+    let image,fallback=textOnly;
+    if(!textOnly)try{image=existing.some(a=>(a.name||a.filename)===filename)?{key,filename,description:statsText(stats,this.stats.design)}:await this.stats.render(stats);}catch{fallback=true;}
+    if(!isCurrent())return {stale:true};this.guard?.();
+    const body=this.publicEvent(event,roles,{image,stats});
+    if(image?.buffer)body.files=[{attachment:image.buffer,name:image.filename}];
+    if(message)body.attachments=existing.filter(a=>!isStatsAttachment(a.name||a.filename)||(image&&(a.name||a.filename)===image.filename)).map(a=>({id:a.id}));
+    return {body,fallback,key};
   }
   async prepareDM(userId) {
     try { return (await (await this.client.users.fetch(userId)).createDM()).id; }
@@ -97,7 +119,7 @@ export class DiscordTransport {
     const decision=this.store.get("SELECT action,actor_id,created_at FROM audit WHERE event_id=? AND action IN ('APPROVED','REJECTED','CANCELLED','FORCE_ENDED') ORDER BY id DESC LIMIT 1",event.id);
     const pending=event.status==='PENDING'||event.status==='DRAFT';
     const label=pending?'⏳ 승인 대기':event.status==='REJECTED'?'❌ 거절 완료':event.status==='CANCELLED'?'⚪ 취소됨':'✅ 승인 완료';
-    const embed=new EmbedBuilder().setColor(pending?0xfee75c:event.status==='REJECTED'?0xed4245:event.status==='CANCELLED'?0x99aab5:0x57f287)
+    const embed=new EmbedBuilder().setColor(eventColor(event.status))
       .setTitle(`이벤트 ${label}`).setDescription(`**${event.title}**\n\n${event.description}`)
       .setFooter({text:`job:application:${event.id}`})
       .addFields({name:'주최자',value:`<@${event.owner_id}>`,inline:true},
@@ -123,11 +145,15 @@ export class DiscordTransport {
     await channel.messages.edit(job.message_id,this.applicationView(this.store.event(event.id)));
   }
   async retireEvent(job,event) {
+    return this.publicLock(event.id,async()=>{
     const channel=await this.client.channels.fetch(job.channel_id),message=await channel.messages.fetch(job.message_id);
     if(message.author.id!==this.client.user.id)throw new Error('EVENT_MESSAGE_IDENTITY_MISMATCH');
     const current=this.store.event(event.id);
     const url=`https://discord.com/channels/${event.guild_id}/${job.channel_id}/${current.public_message_id}`;
-    await channel.messages.edit(job.message_id,{flags:MessageFlags.IsComponentsV2,content:null,embeds:[],components:[new TextDisplayBuilder().setContent(`이 이벤트는 최신 메시지로 이동했어요.\n[${event.title} · 최신 이벤트 보기](${url})`)],allowedMentions:{parse:[]}});
+    const attachments=Array.from(message.attachments?.values?.()||[]).filter(a=>!isStatsAttachment(a.name||a.filename)).map(a=>({id:a.id}));
+    await channel.messages.edit(job.message_id,{flags:MessageFlags.IsComponentsV2,content:null,embeds:[],attachments,components:[new TextDisplayBuilder().setContent(`이 이벤트는 최신 메시지로 이동했어요.\n[${event.title} · 최신 이벤트 보기](${url})`)],allowedMentions:{parse:[]}});
+    if(this.publicViews.get(event.id)?.messageId===job.message_id)this.publicViews.delete(event.id);
+    });
   }
   async sendPrize(channelId, event, claim, content) {
     let sending = false;
@@ -200,16 +226,21 @@ export class DiscordTransport {
         case 'bump': {
           const current=this.store.event(event.id);
           if(current.status!=='RUNNING'||current.ends_at<=Date.now())throw Object.assign(new Error('EVENT_ENDED'),{definite:true,code:'EVENT_ENDED'});
-          const body=this.publicEvent(current);
-          body.components.push(new TextDisplayBuilder().setContent(`-# job:${job.id}`));
-          sending=true;
-          return await channel.send({...body,allowedMentions:{parse:[],users:[],roles:[]},nonce:nonce(job.id),enforceNonce:true});
+          return await this.publicLock(event.id,async()=>{
+            const {body}=await this.eventMessage(this.store.event(event.id));
+            body.components.push(new TextDisplayBuilder().setContent(`-# job:${job.id}`));sending=true;
+            const options={allowedMentions:{parse:[],users:[],roles:[]},nonce:nonce(job.id),enforceNonce:true};
+            try{return await channel.send({...body,...options});}catch(error){if(!body.files?.length||!attachmentError(error))throw error;const fallback=await this.eventMessage(this.store.event(event.id),[],{textOnly:true});fallback.body.components.push(new TextDisplayBuilder().setContent(`-# job:${job.id}`));return channel.send({...fallback.body,...options});}
+          });
         }
         case 'start':
           content = JSON.parse(this.store.guild(event.guild_id).mention_roles).map(id => `<@&${id}>`).join(' ');
           roles.push(...JSON.parse(this.store.guild(event.guild_id).mention_roles));
           sending = true;
-          return await channel.send({ ...this.publicEvent(event,roles),allowedMentions: { parse: [], users, roles }, nonce: nonce(job.id), enforceNonce: true });
+          return await this.publicLock(event.id,async()=>{
+            const {body}=await this.eventMessage(this.store.event(event.id),roles),options={allowedMentions:{parse:[],users,roles},nonce:nonce(job.id),enforceNonce:true};
+            try{return await channel.send({...body,...options});}catch(error){if(!body.files?.length||!attachmentError(error))throw error;const fallback=await this.eventMessage(this.store.event(event.id),roles,{textOnly:true});return channel.send({...fallback.body,...options});}
+          });
         case 'winner':
           content = `<@${claim.user_id}>`; users.push(claim.user_id);
           embed.setTitle('당첨을 축하해요!').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n${event.proof_required?'수령 버튼을 누른 뒤 **5분 안에 인증 자료**를 제출해주세요.':isDirect(this.store,event.id,claim.slot)?'수령 버튼을 누르면 주최자와 연락할 수 있도록 개인 DM으로 안내해요.':'수령 버튼을 누르면 개인 DM으로 상품을 보내드려요.'}\n\n당첨 번호: \`${claim.id}\``)
@@ -274,15 +305,36 @@ export class DiscordTransport {
     }
     return this.findMessage(channel,`job:${job.id}`,job.created_at);
   }
-  async updateEvent(event) {
+  async updateEvent(event,{isCurrent=()=>true,refreshRevision=()=>{},textOnly=false}={}) {
+    return this.publicLock(event.id,async()=>{
+    event=this.store.event(event.id)||event;
     const job = this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?", event.id);
     if (!job?.channel_id) return;
     const channel = await this.client.channels.fetch(job.channel_id);
-    const message=await channel.messages.fetch(event.public_message_id);
-    if(message.author.id!==this.client.user.id) throw new Error('EVENT_MESSAGE_IDENTITY_MISMATCH');
-    const notificationText=message.content||((message.components||[]).filter(c=>c.type===10).map(c=>c.content||c.data?.content||'').join(' '));
+    const messageId=event.public_message_id;
+    let message;try{message=await channel.messages.fetch(messageId);}catch(error){if(error.code===10008)this.publicViews.delete(event.id);throw error;}
+    if(message?.author?.id!==this.client.user.id) throw new Error('EVENT_MESSAGE_IDENTITY_MISMATCH');
+    // Network fetches may have taken a while. Capture the current revision and
+    // read the current DB snapshot together before rendering, including fallback.
+    refreshRevision();event=this.store.event(event.id)||event;
+    if(event.public_message_id!==messageId)return {stale:true};
+    let alert='';const visit=c=>{const raw=c.data||c;if(raw.type===10&&raw.id===roleAlertId)alert=raw.content||c.content||'';for(const child of c.components||raw.components||[])visit(child);};for(const c of message.components||[])visit(c);
+    const notificationText=alert||message.content||((message.components||[]).filter(c=>c.type===10).map(c=>c.content||c.data?.content||'').join(' '));
     const roles=[...notificationText.matchAll(/<@&(\d+)>/g)].map(match=>match[1]);
-    await channel.messages.edit(event.public_message_id, { ...this.publicEvent(event,roles),content:null,embeds:[],allowedMentions:{parse:[]} });
+    const current=()=>isCurrent()&&this.store.event(event.id)?.public_message_id===event.public_message_id;
+    let rendered=await this.eventMessage(event,roles,{message,isCurrent:current,textOnly});if(rendered.stale)return {stale:true};
+    const fingerprint=body=>createHash('sha256').update(JSON.stringify(body.components.map(c=>c.toJSON()))).digest('hex');
+    const digest=fingerprint(rendered.body),previous=this.publicViews.get(event.id);
+    if(previous?.messageId===event.public_message_id&&previous.digest===digest)return {retry:rendered.fallback,retryAfterMs:5000,unchanged:true};
+    if(!current())return {stale:true};this.guard?.();
+    try{await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});}catch(error){
+      if(!rendered.body.files?.length||!attachmentError(error))throw error;
+      rendered=await this.eventMessage(this.store.event(event.id),roles,{message,textOnly:true,isCurrent:current});if(rendered.stale)return {stale:true};
+      await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});rendered.fallback=true;
+    }
+    if(['COMPLETED','CANCELLED','REJECTED'].includes(event.status))this.publicViews.delete(event.id);else this.publicViews.set(event.id,{messageId:event.public_message_id,digest:fingerprint(rendered.body)});
+    return {retry:rendered.fallback,retryAfterMs:5000};
+    });
   }
 }
 
