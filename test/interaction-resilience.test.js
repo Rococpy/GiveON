@@ -1,16 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PermissionFlagsBits } from 'discord.js';
+import { ContainerBuilder,MessageFlags,MessageFlagsBitField,PermissionFlagsBits } from 'discord.js';
 import { fixture,actor,interaction,displayedButton,GUILD,HOST,MANAGER,MANAGER_ROLE,ALLOW_ROLE,DENY_ROLE } from './helpers.js';
 import { handler } from '../src/interactions.js';
+import { DiscordTransport } from '../src/discord-transport.js';
+import { replyHandler } from '../src/replies.js';
 
 const BOT='900000000000000001',MESSAGE='900000000000000101',CHANNEL='100000000000020';
 const flat=value=>JSON.stringify((value.components||[]).map(c=>c.toJSON?c.toJSON():c));
 // A click on a message the bot posted, as discord.js delivers it.
-const onBotMessage=i=>Object.assign(i,{client:{user:{id:BOT}},message:{id:MESSAGE,channelId:CHANNEL,author:{id:BOT}}});
+function originalCard(eventId){
+  const rows=DiscordTransport.prototype.eventComponents({id:eventId,status:'RUNNING'});
+  return {id:MESSAGE,guildId:GUILD,channelId:CHANNEL,author:{id:BOT,bot:true},components:[new ContainerBuilder().addActionRowComponents(...rows)]};
+}
+function onBotMessage(i){
+  const [kind,ref]=i.customId.split(':');
+  const message=kind==='claim'
+    ?{id:MESSAGE,guildId:GUILD,channelId:CHANNEL,author:{id:BOT,bot:true},embeds:[{footer:{text:`job:winner:${ref}`}}],components:[{type:1,components:[{type:2,custom_id:i.customId}]}]}
+    :originalCard(ref);
+  return Object.assign(i,{client:{user:{id:BOT}},message});
+}
 
 function setup(t){
   const f=fixture(t);f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE,DENY_ROLE]);
+  const send=f.transport.sendNotification.bind(f.transport);
+  f.transport.sendNotification=async(job,...args)=>{
+    if(job.kind==='start'||job.kind==='winner')f.store.run('UPDATE jobs SET channel_id=? WHERE id=?',CHANNEL,job.id);
+    return send(job,...args);
+  };
   let lookups=0;const member=f.transport.member.bind(f.transport);f.transport.member=async(...args)=>{lookups++;return member(...args);};
   return {...f,handle:handler(f.engine,f.transport),lookups:()=>lookups};
 }
@@ -36,7 +53,11 @@ test('전송이 아직 끝나지 않은 카드를 누르면 확정하고, 뒤늦
   const f=setup(t),user=actor(35);f.add(user);
   const eid=await f.event({start:false});f.engine.submit(GUILD,HOST,eid);await f.engine.tick();f.engine.approveEvent(GUILD,MANAGER,eid);
   let fail;const send=f.transport.sendNotification.bind(f.transport);
-  f.transport.sendNotification=async job=>job.kind==='start'?new Promise((_,reject)=>{fail=reject;}):send(job);
+  f.transport.sendNotification=async job=>{
+    if(job.kind!=='start')return send(job);
+    f.store.run('UPDATE jobs SET channel_id=? WHERE id=?',CHANNEL,job.id);
+    return new Promise((_,reject)=>{fail=reject;});
+  };
   const ticking=f.engine.tick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`start:${eid}`).status,'SENDING');
   const click=onBotMessage(interaction(user,`join:${eid}`));await f.handle(click);assert.match(click.replies.at(-1).content,/참여했어요/);
@@ -51,6 +72,48 @@ test('다른 사람이 보낸 메시지나 다른 서버의 클릭으로는 게�
   assert.equal(f.engine.confirmPosted('200000000000000',`start`,eid,{id:MESSAGE,channelId:CHANNEL}),false);
   assert.equal(f.engine.confirmPosted(GUILD,'closed',eid,{id:MESSAGE,channelId:CHANNEL}),false);
   assert.equal(f.store.event(eid).status,'STARTING');
+});
+
+test('원본의 참가자 목록은 게시를 확정하고 조회만 한다. 마감 전 참여와 마감 후 참여를 구분한다',async t=>{
+  const f=setup(t),eid=await unknownStart(f),user=actor(76);f.add(user);
+  const original=originalCard(eid),ends=f.store.event(eid).ends_at;
+  const view=message=>Object.assign(interaction(user,`ui:participants:${eid}:0`),{client:{user:{id:BOT}},message});
+  for(const copy of [{...original,channelId:'100000000000099'},{...original,flags:new MessageFlagsBitField(MessageFlags.Ephemeral)},{...original,components:[{type:1,components:[{custom_id:`ui:participants:${eid}:0`}]}]}]){
+    await f.handle(view(copy));assert.equal(f.store.event(eid).status,'STARTING');
+  }
+  const list=view(original);await f.handle(list);
+  assert.equal(f.store.event(eid).public_message_id,MESSAGE);assert.equal(f.store.event(eid).ends_at,ends);
+  assert.match(flat(list.replies.at(-1)),/참가자 목록/);assert.equal(f.engine.participants(GUILD,user,eid,0).total,0);
+  f.advance(59_000);
+  const join=onBotMessage(interaction(user,`join:${eid}`));await f.handle(join);assert.match(join.replies.at(-1).content,/참여했어요/);
+  f.advance(1_000);
+  const late=actor(77);f.add(late);
+  const after=onBotMessage(interaction(late,`join:${eid}`));await f.handle(after);
+  assert.match(after.replies.at(-1).content,/마감/);assert.equal(f.engine.participants(GUILD,user,eid,0).total,1);
+});
+
+test('클릭·기록 없이도 봇의 원본 게시 수신으로 복구하고, 실제 게시 후 한 번의 진행 시간이 지나면 0명으로 종료한다',async t=>{
+  const f=setup(t),eid=await unknownStart(f),receive=replyHandler(f.engine,f.transport,{user:{id:BOT}});
+  f.advance(70_000);
+  const postedAt=f.now(),message={...originalCard(eid),createdTimestamp:postedAt};
+  f.advance(25_000);
+  await receive(message);
+  assert.equal(f.store.event(eid).status,'RUNNING');assert.equal(f.store.event(eid).ends_at,postedAt+60_000);
+  await receive(message);
+  f.advance(34_999);await f.engine.tick();assert.equal(f.store.event(eid).status,'RUNNING');
+  f.advance(1);await f.engine.tick();assert.equal(f.store.event(eid).status,'COMPLETED');
+  assert.equal(f.claims(eid).length,0);
+});
+
+test('목록만 열었던 이벤트는 0명으로 끝나고, 늦은 참여나 목록 재조회로 다시 열리지 않는다',async t=>{
+  const f=setup(t),eid=await unknownStart(f),user=actor(78);f.add(user);
+  const list=()=>Object.assign(interaction(user,`ui:participants:${eid}:0`),{client:{user:{id:BOT}},message:originalCard(eid)});
+  await f.handle(list());
+  f.advance(60_000);await f.engine.tick();
+  const late=onBotMessage(interaction(user,`join:${eid}`));await f.handle(late);
+  assert.match(late.replies.at(-1).content,/마감/);await f.handle(list());
+  assert.equal(f.engine.participants(GUILD,user,eid,0).total,0);
+  assert.equal(f.store.event(eid).status,'COMPLETED');assert.equal(f.claims(eid).length,0);
 });
 
 test('당첨 안내 전송 결과가 불명확해도 수령 버튼을 누르면 그 안내로 확정하고 수령을 진행한다',async t=>{

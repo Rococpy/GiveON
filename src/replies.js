@@ -1,9 +1,14 @@
 import { UserError } from './engine.js';
+import { confirmPublicNotice } from './discord-transport.js';
 
 // Message Content 특권 없이도 봇을 멘션한 답장의 본문은 Discord에서 제공합니다.
 export function replyHandler(engine,transport,client) {
   const busy=new Set();
   return async message=>{
+    if(message.author?.id===client.user.id){
+      confirmPublicNotice(engine,message.guildId,client.user.id,message);
+      return;
+    }
     if(message.author?.bot||!message.inGuild()||!message.reference?.messageId)return;
     const text=(message.content||'').trim().replace(new RegExp(`^<@!?${client.user.id}>\\s*`),'');
     const stop=/^(중단|중지|종료)$/.test(text);

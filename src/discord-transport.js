@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,MediaGalleryBuilder,MediaGalleryItemBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,MediaGalleryBuilder,MediaGalleryItemBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
@@ -62,6 +62,27 @@ function messageAttachments(message){
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 
+// Only the public original has the join/leave pair or the marked winner embed.
+// The same participant-list button also occurs in private menus and pagination.
+export function confirmPublicNotice(engine,guildId,botId,message) {
+  if(!guildId||!botId||message?.author?.id!==botId||message.webhookId||message.flags?.has?.(MessageFlags.Ephemeral))return;
+  for(const component of message.components||[]){
+    const root=component.toJSON?.()??component;
+    const rows=root.type===ComponentType.Container?root.components:[root];
+    for(const row of rows){
+      if(row.type!==ComponentType.ActionRow)continue;
+      const ids=row.components.map(button=>button.custom_id);
+      for(const id of ids){
+        const match=/^(join|claim):([a-f0-9]{16})$/.exec(id);
+        if(!match)continue;
+        const [,action,ref]=match;
+        if(action==='join'&&ids.includes(`leave:${ref}`))return engine.confirmPosted(guildId,'start',ref,message);
+        if(action==='claim'&&message.embeds?.some(embed=>embed.footer?.text===`job:winner:${ref}`))return engine.confirmPosted(guildId,'winner',ref,message);
+      }
+    }
+  }
+}
+
 function markDefinite(error) {
   // 네트워크 타임아웃·5xx는 Discord가 수신했을 수도 있으므로 확정 실패로 취급하지 않습니다.
   if (typeof error.status === 'number' && error.status >= 400 && error.status < 500 && error.status !== 429) error.definite = true;
@@ -119,7 +140,9 @@ export class DiscordTransport {
     const mentions=[...alertRoles].join(' ');
     const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
     const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
-    const details=statsText(stats,this.stats.design),closing=event.ends_at?`**참여 마감** · ${deadline(event.ends_at)}`:'';
+    const details=statsText(stats,this.stats.design);
+    const closes=event.ends_at?deadline(event.ends_at):event.status==='RUNNING'?`게시 후 ${formatMinutes(event.duration_ms/60_000)}`:'';
+    const closing=closes?`**참여 마감** · ${closes}`:'';
     const products=`### 상품 (${event.winner_count}개)\n${productSummary(this.store,this.vault,event)}`;
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ID: ${event.id}`;
@@ -302,7 +325,7 @@ export class DiscordTransport {
             // transition still waits for Discord to confirm the send.
             const publicState=()=>{
               const latest=this.store.event(event.id);
-              return latest.status==='STARTING'?{...latest,status:'RUNNING'}:latest;
+              return latest.status==='STARTING'?{...latest,status:'RUNNING',ends_at:null}:latest;
             };
             const {body}=await this.eventMessage(publicState(),roles);
             const options={allowedMentions:{parse:[],users,roles},nonce:nonce(job.id),enforceNonce:true};

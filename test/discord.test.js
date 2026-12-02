@@ -5,13 +5,13 @@ import { DiscordTransport } from '../src/discord-transport.js';
 import { handler } from '../src/interactions.js';
 import { fixture, actor, content, GUILD, HOST, MANAGER, OWNER } from './helpers.js';
 
-function clientFixture() {
+function clientFixture(now=Date.now) {
   const sent = [], history = new Collection();
   const channel = {
     async send(options) {
       sent.push(options);
       const message = { id: String(sent.length), channelId: 'channel', nonce: options.nonce,
-        author: { id: 'bot' }, createdTimestamp: Date.now(),content:options.content||'',components:(options.components||[]).map(c=>c.toJSON()),embeds: (options.embeds||[]).map(e => e.toJSON()) };
+        author: { id: 'bot' }, createdTimestamp: now(),content:options.content||'',components:(options.components||[]).map(c=>c.toJSON()),embeds: (options.embeds||[]).map(e => e.toJSON()) };
       history.set(message.id, message);
       return message;
     },
@@ -57,7 +57,7 @@ test('실제 알림 어댑터는 승인·공개 화면에 상품 원문을 넣�
 });
 
 test('공지 채널 첫 게시부터 참여 버튼이 켜지고 통계 첨부 재시도에도 유지된다',async t=>{
-  const f=fixture(t),c=clientFixture(),eid=await f.event({start:false});
+  const f=fixture(t),c=clientFixture(f.now),eid=await f.event({start:false});
   const transport=new DiscordTransport(c.client,f.store,f.encryption);
   t.after(()=>transport.stats.close());
   c.channel.type=ChannelType.GuildAnnouncement;
@@ -71,6 +71,7 @@ test('공지 채널 첫 게시부터 참여 버튼이 켜지고 통계 첨부 �
     assert.equal(f.store.event(eid).status,'STARTING');
     const children=body.components[0].toJSON().components;
     assert.match(children[0].content,/참여 진행 중/);
+    assert.ok(children.some(component=>component.content?.includes('참여 마감** · 게시 후 1분')));
     assert.equal(children[0].content.includes('시작 게시 대기'),false);
     assert.deepEqual(children.at(-1).components.map(b=>b.disabled),[false,false,false]);
     firstAttempts.push(Boolean(body.files?.length));

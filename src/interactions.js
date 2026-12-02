@@ -5,7 +5,7 @@ import { readContent } from './media.js';
 import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
-import { statuses } from './discord-transport.js';
+import { statuses,confirmPublicNotice } from './discord-transport.js';
 import { DraftFlow } from './drafts.js';
 import { SetupFlow } from './setup.js';
 import { ProofFlow } from './proof-flow.js';
@@ -27,8 +27,6 @@ const interactionActor = i => {
   const admin=i.guild?.ownerId===i.user.id||i.memberPermissions.has(PermissionFlagsBits.Administrator)||i.memberPermissions.has(PermissionFlagsBits.ManageGuild);
   return {userId:i.user.id,roles,isBot:Boolean(i.user.bot),adminGuildIds:admin?[i.guildId]:[]};
 };
-// The message a button was clicked on, when the bot itself posted it.
-const postedMessage = i => i.message?.author?.id&&i.message.author.id===i.client?.user?.id?{id:i.message.id,channelId:i.message.channelId}:null;
 const contentFromModal = i => readContent(i.fields.getTextInputValue('text'), [...(i.fields.getUploadedFiles('images')?.values() || [])]);
 
 export function handler(engine,transport) {
@@ -168,6 +166,7 @@ export function handler(engine,transport) {
         return i.deferReply({flags:MessageFlags.Ephemeral});
       };
       if(!mayOpenModal) await defer();
+      if(button)confirmPublicNotice(engine,i.guildId,i.client?.user?.id,i.message);
       a=modal&&kind==='form'&&action==='proof'?{userId:i.user.id,roles:[],isBot:i.user.bot}:(mayOpenModal&&interactionActor(i))||await transport.member(i.guildId,i.user.id);
       requireThat(a,'서버 멤버 정보를 확인하지 못했어요.');
       if(command==='reqblock')setup.requireReady(i.guildId,a);
@@ -212,7 +211,6 @@ export function handler(engine,transport) {
         if (kind==='ereject') { engine.requireManager(i.guildId,a);engine.event(action,i.guildId);form=reasonModal(`form:reject:${action}`,'이벤트 신청 거절'); }
         if (kind==='claim') {
           const cid=kind==='claim'?action:arg;
-          if(postedMessage(i))engine.confirmPosted(i.guildId,'winner',cid,postedMessage(i));
           const value=own(i.guildId,a,cid);
           if (kind==='claim'&&value.event.proof_required&&value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,cid);
           const current=store.claim(cid);
@@ -332,7 +330,6 @@ export function handler(engine,transport) {
         if (value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,action);
         return await renderClaim(i,a,action);
       }
-      if((kind==='join'||kind==='leave')&&postedMessage(i))engine.confirmPosted(i.guildId,'start',action,postedMessage(i));
       if (kind==='join') {const joined=engine.join(i.guildId,a,action);return await respond(i,payload(joined?'참여했어요!':'이미 참여했어요.',[back()]));}
       if (kind==='leave') {engine.leave(i.guildId,a,action);return await respond(i,payload('참여를 취소했어요.',[back()]));}
       if(kind==='flow'){

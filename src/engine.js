@@ -772,17 +772,15 @@ export class Engine {
     });
     return {queued,pending};
   }
-  // A button click on a bot message proves the public event card or winner notice was posted.
-  // When the send result was lost (job SENDING/UNKNOWN), finish the job from that message
-  // instead of leaving the visible card's buttons blocked until the history search succeeds.
+  // Gateway delivery or an interaction on the original can confirm an uncertain send.
   confirmPosted(guildId,kind,refId,message) {
     if(!['start','winner'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
-    this.guard();
     const job=this.store.get("SELECT * FROM jobs WHERE id=? AND kind=? AND status IN ('SENDING','UNKNOWN')",`${kind}:${refId}`,kind);
-    if(!job)return false;
+    if(!job||job.channel_id!==message.channelId)return false;
+    this.guard();
     if(kind==='start'){const event=this.store.event(refId);if(event?.guild_id!==guildId||event.status!=='STARTING')return false;}
     else {const claim=this.store.claim(refId),event=claim&&this.store.event(claim.event_id);if(event?.guild_id!==guildId||claim.status!=='ANNOUNCING')return false;}
-    this.finishJob(job,{id:message.id,channelId:message.channelId});
+    this.finishJob(job,message);
     return true;
   }
   finishJob(job, message) {
@@ -792,7 +790,12 @@ export class Engine {
       if (job.kind === 'start') {
         const event = this.store.event(job.ref_id);
         this.store.run('UPDATE events SET public_message_id=? WHERE id=?', message.id, event.id);
-        if (event.status === 'STARTING') this.store.run("UPDATE events SET status='RUNNING' WHERE id=?", event.id);
+        if (event.status === 'STARTING') {
+          // A delayed HTTP send must not consume time before the card exists.
+          // Recovering an older card uses its posting time, never the click time.
+          const started=Number.isSafeInteger(message.createdTimestamp)?message.createdTimestamp:(event.started_at??job.created_at);
+          this.store.run("UPDATE events SET status='RUNNING',started_at=?,ends_at=? WHERE id=?",started,started+event.duration_ms,event.id);
+        }
         if (event.status === 'CANCELLED') this.store.queue('closed',event.id,this.now());
         this.store.queue('hostStarted',event.id,this.now());
         this.markDirty(event.id);
