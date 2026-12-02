@@ -89,7 +89,9 @@ export class SetupFlow {
     const s=this.session(gid,actor,token);check(['roles','review'].includes(s.step),'먼저 채널 설정을 완료해주세요.');
     for(const key of Object.keys(ROLES)) {
       if(key==='manager_roles'&&!this.engine.serverAdmin(gid,actor))continue;
-      const values=[...(fields.getSelectedRoles(key)?.keys()||[])];
+      // A field that was not in the opened modal (permissions changed in between) keeps its current value.
+      let selected;try{selected=fields.getSelectedRoles(key);}catch{continue;}
+      const values=[...(selected?.keys()||[])];
       check(values.length<=20&&values.every(id=>/^\d{15,22}$/.test(id)&&id!==gid),'역할은 @everyone을 제외하고 최대 20개까지 선택해주세요.');s.data[key]=[...new Set(values)];
     }
     this.store.run("UPDATE setup_sessions SET data=?,step='review' WHERE guild_id=? AND user_id=? AND token=?",JSON.stringify(s.data),gid,actor.userId,token);

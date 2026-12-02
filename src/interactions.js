@@ -318,6 +318,7 @@ export function handler(engine,transport) {
           engine.configure(i.guildId,a,arg,i.values);return await rolesView(i,a,arg);
         }
         if (kind==='ui'&&action==='condition') {
+          requireThat(['allow_roles','deny_roles'].includes(extra),'역할 조건을 확인해주세요.');
           if(!i.values.length&&JSON.parse(engine.event(arg,i.guildId)[extra]||'[]').length)return await respond(i,await flow.conditions(i.guildId,a,arg,extra));
           engine.replaceConditions(i.guildId,a,arg,extra,i.values);return await conditionView(i,a,arg);
         }

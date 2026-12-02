@@ -113,3 +113,10 @@ test('Discord가 응답 편집을 거부해도 오류를 삼키지 않고 안내
   try{await f.handle(i);}finally{console.error=log;}
   assert.equal(failed,true);assert.match(i.replies.at(-1).content,/처리 중 오류/);assert.match(errors.join('\n'),/50035/);
 });
+
+test('조작된 참여 조건 종류는 필드를 읽기 전에 안내 오류로 거절한다',async t=>{
+  const f=setup(t),eid=await f.event({start:false}),errors=[],log=console.error;console.error=message=>errors.push(message);
+  const forged=interaction(HOST,`ui:condition:${eid}:title`,{values:[]},'select');
+  try{await f.handle(forged);}finally{console.error=log;}
+  assert.match(forged.replies.at(-1).content,/역할 조건을 확인/);assert.equal(errors.length,0);
+});

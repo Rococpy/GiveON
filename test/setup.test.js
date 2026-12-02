@@ -112,3 +112,11 @@ test('실제 모달 필드 구조로 init→채널팝업→역할팝업→비공
   await handle(roles);assert.equal(roles.flags,MessageFlags.Ephemeral);assert.match(roles.response.content,/최종 확인/);assert.equal(f.calls.length,0);
   const finish=request(`setup:finish:${token}`,'button');await handle(finish);assert.equal(finish.flags,MessageFlags.Ephemeral);assert.deepEqual(f.calls,[PANEL]);
 });
+test('역할 팝업에 없던 칸(열고 제출하는 사이 권한이 바뀐 경우)은 제출 오류 없이 기존 선택을 유지한다',async t=>{
+  const f=setup(t);f.flow.start(GUILD,OWNER,PANEL);const token=f.token();
+  await f.flow.submitChannels(GUILD,OWNER,token,fieldData(),f.guild);
+  const missing={getSelectedRoles:key=>{if(key==='manager_roles')throw new Error('ModalSubmitInteractionFieldNotFound');return new Collection([[ALLOW_ROLE,{id:ALLOW_ROLE}]]);}};
+  const view=f.flow.submitRoles(GUILD,OWNER,token,missing);assert.match(view.content,/최종 확인/);
+  const data=JSON.parse(f.store.get('SELECT data FROM setup_sessions WHERE token=?',token).data);
+  assert.deepEqual(data.manager_roles,JSON.parse(f.store.guild(GUILD).manager_roles));assert.deepEqual(data.condition_roles,[ALLOW_ROLE]);
+});
