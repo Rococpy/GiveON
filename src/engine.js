@@ -446,6 +446,7 @@ export class Engine {
   join(guildId, actor, eventId) {
     this.guard();
     const event = this.event(eventId, guildId);
+    if(event.status==='STARTING')fail('이벤트 게시를 마무리하고 있어요. 잠시 후 다시 눌러주세요.');
     if (event.status !== 'RUNNING' || event.ends_at <= this.now()) fail('참여가 마감된 이벤트예요.');
     if (!this.eligibility(event, actor)) fail('이 이벤트의 참여 조건을 충족하지 못했어요.');
     const result = this.store.run('INSERT OR IGNORE INTO entries(event_id,user_id,joined_at) VALUES (?,?,?)', eventId, actor.userId, this.now());
@@ -455,6 +456,7 @@ export class Engine {
   leave(guildId, actor, eventId) {
     this.guard();
     const event = this.event(eventId, guildId);
+    if(event.status==='STARTING')fail('이벤트 게시를 마무리하고 있어요. 잠시 후 다시 눌러주세요.');
     if (event.status !== 'RUNNING' || event.ends_at <= this.now()) fail('참여 마감 전까지만 취소할 수 있어요.');
     const result=this.store.run('DELETE FROM entries WHERE event_id=? AND user_id=?', eventId, actor.userId);
     if(result.changes)this.markDirty(eventId,false);

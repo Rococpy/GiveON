@@ -290,8 +290,8 @@ export function handler(engine,transport) {
         if (kind==='pick'&&action==='event') return await renderEvent(i,a,i.values[0],0,arg==='manage');
         if (kind==='pick'&&action==='claim') return await renderClaim(i,a,i.values[0],arg==='manager');
         if (kind==='ui'&&action==='channelset') return await configureChannel(i,a,arg,extra||'condition_roles');
-        if(kind==='ui'&&action==='settingskind')return settingsView(i,a,i.values[0]);
-        if (kind==='ui'&&action==='roleset') {requireThat(Object.hasOwn(ROLES,arg),'역할 설정이 잘못되었어요.');engine.configure(i.guildId,a,arg,i.values);return rolesView(i,a,arg);}
+        if(kind==='ui'&&action==='settingskind')return await settingsView(i,a,i.values[0]);
+        if (kind==='ui'&&action==='roleset') {requireThat(Object.hasOwn(ROLES,arg),'역할 설정이 잘못되었어요.');engine.configure(i.guildId,a,arg,i.values);return await rolesView(i,a,arg);}
         if (kind==='ui'&&action==='condition') {engine.replaceConditions(i.guildId,a,arg,extra,i.values);return await conditionView(i,a,arg);}
         throw new UserError('지원하지 않는 선택 메뉴예요.');
       }
@@ -301,8 +301,8 @@ export function handler(engine,transport) {
         if (value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,action);
         return await renderClaim(i,a,action);
       }
-      if (kind==='join') {const joined=engine.join(i.guildId,a,action);return respond(i,payload(joined?'참여했어요!':'이미 참여했어요.',[back()]));}
-      if (kind==='leave') {engine.leave(i.guildId,a,action);return respond(i,payload('참여를 취소했어요.',[back()]));}
+      if (kind==='join') {const joined=engine.join(i.guildId,a,action);return await respond(i,payload(joined?'참여했어요!':'이미 참여했어요.',[back()]));}
+      if (kind==='leave') {engine.leave(i.guildId,a,action);return await respond(i,payload('참여를 취소했어요.',[back()]));}
       if(kind==='flow'){
         if(action==='mode'||action==='modeok'){
           const e=draft(i.guildId,a,arg),slot=Number(extra),mode=parts[4];

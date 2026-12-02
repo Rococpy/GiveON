@@ -94,7 +94,7 @@ export class DiscordTransport {
   }
   statistics(event){return {winners:event.winner_count,participants:Number(this.store.get('SELECT count(*) n FROM entries WHERE event_id=?',event.id).n),durationMs:event.duration_ms,claimMs:event.claim_ms};}
   publicEvent(event,notificationRoles=[],{image,stats=this.statistics(event)}={}) {
-    const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event);
+    const roleMentions=[...new Set(notificationRoles)].map(id=>`<@&${id}>`),conditions=roleConditions(event);
     const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
     const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
     const details=statsText(stats,this.stats.design),closing=event.ends_at?`**참여 마감** · ${deadline(event.ends_at)}`:'';
@@ -102,8 +102,12 @@ export class DiscordTransport {
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ID: ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
-    const fixed=[mentions,header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
+    const fixed=[roleMentions.join(' '),header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
     const description=clip(event.description,Math.max(0,3900-fixed));
+    // Keep roles already mentioned in the description out of the separate alert line.
+    const plainDescription=description.replace(/```[\s\S]*?```|``[^`]*``|`[^`\r\n]*`/g,'');
+    const inlineMentions=new Set(plainDescription.match(/(?<!\\)<@&\d+>/g)||[]);
+    const mentions=roleMentions.filter(mention=>!inlineMentions.has(mention)).join(' ');
     const container=new ContainerBuilder().setAccentColor(eventColor(event.status));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header));
     if(description)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
@@ -251,14 +255,26 @@ export class DiscordTransport {
             try{return await channel.send({...body,...options});}catch(error){if(!body.files?.length||!attachmentError(error))throw error;const fallback=await this.eventMessage(this.store.event(event.id),[],{textOnly:true});fallback.body.components.push(new TextDisplayBuilder().setContent(`-# job:${job.id}`));return channel.send({...fallback.body,...options});}
           });
         }
-        case 'start':
-          content = JSON.parse(this.store.guild(event.guild_id).mention_roles).map(id => `<@&${id}>`).join(' ');
+        case 'start': {
           roles.push(...JSON.parse(this.store.guild(event.guild_id).mention_roles));
           sending = true;
           return await this.publicLock(event.id,async()=>{
-            const {body}=await this.eventMessage(this.store.event(event.id),roles),options={allowedMentions:{parse:[],users,roles},nonce:nonce(job.id),enforceNonce:true};
-            try{return await channel.send({...body,...options});}catch(error){if(!body.files?.length||!attachmentError(error))throw error;const fallback=await this.eventMessage(this.store.event(event.id),roles,{textOnly:true});return channel.send({...fallback.body,...options});}
+            // A successfully posted message is the start of the event. The DB
+            // transition still waits for Discord to confirm the send.
+            const publicState=()=>{
+              const latest=this.store.event(event.id);
+              return latest.status==='STARTING'?{...latest,status:'RUNNING'}:latest;
+            };
+            const {body}=await this.eventMessage(publicState(),roles);
+            const options={allowedMentions:{parse:[],users,roles},nonce:nonce(job.id),enforceNonce:true};
+            try{return await channel.send({...body,...options});}
+            catch(error){
+              if(!body.files?.length||!attachmentError(error))throw error;
+              const fallback=await this.eventMessage(publicState(),roles,{textOnly:true});
+              return channel.send({...fallback.body,...options});
+            }
           });
+        }
         case 'winner':
           content = `<@${claim.user_id}>`; users.push(claim.user_id);
           embed.setTitle('당첨을 축하해요!').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n${event.proof_required?'수령 버튼을 누른 뒤 **5분 안에 인증 자료**를 제출해주세요.':isDirect(this.store,event.id,claim.slot)?'수령 버튼을 누르면 주최자와 연락할 수 있도록 개인 DM으로 안내해요.':'수령 버튼을 누르면 개인 DM으로 상품을 보내드려요.'}\n\n당첨 번호: \`${claim.id}\``)
