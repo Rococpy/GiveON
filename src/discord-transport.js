@@ -20,6 +20,24 @@ const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().s
 const row = (...buttons) => new ActionRowBuilder().addComponents(buttons);
 const roleAlertId=41001;
 const attachmentError=error=>[400,413].includes(error.status)||error.code==='IMAGE_UPLOAD_FAILED';
+// Discord excludes component-referenced uploads from Message.attachments.
+// Include Unfurled Media attachment_id values when retaining/replacing files.
+function messageAttachments(message){
+  const attachments=new Map(Array.from(message?.attachments?.values?.()||[]).map(a=>[a.id,a]));
+  const visit=value=>{
+    if(!value||typeof value!=='object')return;
+    const raw=value.toJSON?value.toJSON():value.data||value;
+    if(raw.attachment_id&&/^\d{15,22}$/.test(String(raw.attachment_id))&&!attachments.has(raw.attachment_id)){
+      let name='';try{name=decodeURIComponent(new URL(raw.url).pathname.split('/').at(-1));}catch{}
+      attachments.set(raw.attachment_id,{id:raw.attachment_id,name});
+    }
+    for(const key of ['components','items','accessory','media','file']){
+      const child=raw[key];if(Array.isArray(child))child.forEach(visit);else visit(child);
+    }
+  };
+  for(const component of message?.components||[])visit(component);
+  return [...attachments.values()];
+}
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
 
@@ -102,7 +120,7 @@ export class DiscordTransport {
     return {flags:MessageFlags.IsComponentsV2,components:[container]};
   }
   async eventMessage(event,roles=[],{message,textOnly=false,isCurrent=()=>true}={}){
-    const stats=this.statistics(event),key=this.stats.key(stats),existing=Array.from(message?.attachments?.values?.()||[]),filename=statsFilename(key);
+    const stats=this.statistics(event),key=this.stats.key(stats),existing=messageAttachments(message),filename=statsFilename(key);
     let image,fallback=textOnly;
     if(!textOnly)try{image=existing.some(a=>(a.name||a.filename)===filename)?{key,filename,description:statsText(stats,this.stats.design)}:await this.stats.render(stats);}catch{fallback=true;}
     if(!isCurrent())return {stale:true};this.guard?.();
@@ -150,7 +168,7 @@ export class DiscordTransport {
     if(message.author.id!==this.client.user.id)throw new Error('EVENT_MESSAGE_IDENTITY_MISMATCH');
     const current=this.store.event(event.id);
     const url=`https://discord.com/channels/${event.guild_id}/${job.channel_id}/${current.public_message_id}`;
-    const attachments=Array.from(message.attachments?.values?.()||[]).filter(a=>!isStatsAttachment(a.name||a.filename)).map(a=>({id:a.id}));
+    const attachments=messageAttachments(message).filter(a=>!isStatsAttachment(a.name||a.filename)).map(a=>({id:a.id}));
     await channel.messages.edit(job.message_id,{flags:MessageFlags.IsComponentsV2,content:null,embeds:[],attachments,components:[new TextDisplayBuilder().setContent(`이 이벤트는 최신 메시지로 이동했어요.\n[${event.title} · 최신 이벤트 보기](${url})`)],allowedMentions:{parse:[]}});
     if(this.publicViews.get(event.id)?.messageId===job.message_id)this.publicViews.delete(event.id);
     });

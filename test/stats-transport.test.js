@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Collection,MessageFlags} from 'discord.js';
+import {Collection,MessageFlags,ContainerComponent} from 'discord.js';
 import {fixture,actor,GUILD,HOST,MANAGER} from './helpers.js';
 import {DiscordTransport} from '../src/discord-transport.js';
 import {StatsCards,isStatsAttachment} from '../src/stats-card.js';
@@ -57,4 +57,20 @@ test('Discord 조회를 기다리는 사이 종료되면 DB 최신 상태로 텍
   await c.transport.updateEvent(stale,{textOnly:true,refreshRevision:()=>{captures++;f.engine.stopEvent(GUILD,MANAGER,eid);}});
   assert.equal(captures,1);assert.match(contents(c.edits[0]),/강제 종료/);assert.doesNotMatch(contents(c.edits[0]),/참여 진행 중/);
   assert.equal(c.edits[0].components[0].toJSON().components.at(-1).components[0].disabled,true);assert.equal(cards.snapshot().renders,0);
+});
+test('실제 Discord처럼 갤러리 첨부가 일반 attachments에서 제외돼도 같은 이미지를 재사용하고 다른 파일을 보존한다',async t=>{
+  const f=fixture(t),eid=await f.event(),cards=new StatsCards(),c=discord(f,cards);t.after(()=>cards.close());c.message.id=f.store.event(eid).public_message_id;
+  const filename='giveon-stats-v1-'+cards.key(c.transport.statistics(f.store.event(eid)))+'.png',imageId='100000000000031',fileId='100000000000032';
+  c.message.attachments.set('keep',{id:'keep',name:'keep.txt'});
+  c.message.components=[new ContainerComponent({type:17,components:[
+    {type:12,items:[{media:{url:`https://cdn.discordapp.com/attachments/channel/${imageId}/${filename}?ex=mock`,attachment_id:imageId,width:800,height:320},description:'통계'}]},
+    {type:13,file:{url:`https://cdn.discordapp.com/attachments/channel/${fileId}/other.txt`,attachment_id:fileId}},
+  ]})];
+  await c.transport.updateEvent(f.store.event(eid));
+  assert.equal(cards.snapshot().renders,0);assert.equal(c.edits[0].files,undefined);
+  assert.deepEqual(c.edits[0].attachments.map(a=>a.id).sort(),['keep',imageId,fileId].sort());assert.equal(gallery(c.edits[0]).items[0].media.url,`attachment://${filename}`);
+  // Changing stats replaces only the former statistics upload.
+  c.message.components=[new ContainerComponent({type:17,components:[{type:12,items:[{media:{url:`https://cdn.discordapp.com/attachments/channel/${imageId}/${filename}`,attachment_id:imageId}}]}]})];
+  f.engine.join(GUILD,actor(100),eid);await c.transport.updateEvent(f.store.event(eid));
+  assert.equal(c.edits.at(-1).files.length,1);assert.equal(c.edits.at(-1).attachments.some(a=>a.id===imageId),false);assert.equal(c.edits.at(-1).attachments.some(a=>a.id==='keep'),true);
 });
