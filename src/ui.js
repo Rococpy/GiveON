@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, escapeMarkdown,ContainerBuilder,SeparatorBuilder,MessageFlags } from 'discord.js';
 import { MESSAGE_CHANNEL_TYPES } from './channel-types.js';
 import { statuses, deadline } from './discord-transport.js';
@@ -11,6 +12,11 @@ export const btn = (id,label,style=ButtonStyle.Primary) => new ButtonBuilder().s
 export const row = (...components) => new ActionRowBuilder().addComponents(components);
 export const back = () => row(btn('ui:home','닫기',ButtonStyle.Secondary));
 export const payload = (content,components=[],embeds=[]) => ({content,components,embeds,allowedMentions:{parse:[]}});
+// Fit up to two lists of 20 role IDs into Discord's 100-character custom_id.
+export function roleSelectionVersion(...storedLists) {
+  const lists=storedLists.map(value=>JSON.parse(value).sort());
+  return createHash('sha256').update(JSON.stringify(lists)).digest('base64url');
+}
 const input = (id,label,max=100,paragraph=false,required=true,value,description) => {
   const field = new TextInputBuilder().setCustomId(id).setStyle(paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setMaxLength(max).setRequired(required);
   if (value) field.setValue(value);

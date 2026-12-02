@@ -28,6 +28,11 @@ export const BLOCK_ROLE = '100000000000013';
 export const actor = (n, roles = []) => ({ userId: `10000000000${String(n).padStart(4, '0')}`, roles, isBot: false });
 export const OWNER = {...actor(1),adminGuildIds:[GUILD,OTHER_GUILD]}, HOST = actor(2), MANAGER = actor(3, [MANAGER_ROLE]);
 export const content = (text = '상품 비밀 코드 TEST-COUPON-1234') => ({ text, images: [] });
+export function displayedButton(reply,label) {
+  const button=reply.components.flatMap(row=>row.toJSON().components).find(component=>component.label===label);
+  if(!button?.custom_id)throw new Error(`Missing button: ${label}`);
+  return button.custom_id;
+}
 
 export function interaction(user,customId,options={},type='button') {
   return {guildId:GUILD,user:{id:user.userId,bot:false},customId,deferred:false,replies:[],
@@ -69,6 +74,7 @@ export function fixture(t, suppliedStore, {productionLimits=false}={}) {
     async findNotification(job) { return notifications.get(job.id) || null; },
     async updateEvent() {},
     async updateApplication() {},
+    async updateWinnerDeadline() {},
     async retireEvent() {},
   };
   const engine = new Engine(store, encryption, transport, { owners: [OWNER.userId], now: () => clock, rng: () => 0 });

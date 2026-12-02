@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PermissionFlagsBits } from 'discord.js';
-import { fixture,actor,interaction,GUILD,HOST,MANAGER,MANAGER_ROLE,ALLOW_ROLE,DENY_ROLE } from './helpers.js';
+import { fixture,actor,interaction,displayedButton,GUILD,HOST,MANAGER,MANAGER_ROLE,ALLOW_ROLE,DENY_ROLE } from './helpers.js';
 import { handler } from '../src/interactions.js';
 
 const BOT='900000000000000001',MESSAGE='900000000000000101',CHANNEL='100000000000020';
@@ -60,6 +60,7 @@ test('당첨 안내 전송 결과가 불명확해도 수령 버튼을 누르면 
   const click=onBotMessage(interaction(winner,`claim:${claim.id}`));await f.handle(click);
   assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`winner:${claim.id}`).status,'DONE');
   assert.equal(f.store.claim(claim.id).status,'DELIVERED');
+  assert.equal(f.store.get("SELECT status FROM jobs WHERE id=?",`winnerDeadline:${claim.id}`).status,'PENDING');
 });
 
 test('입력창을 여는 버튼은 상호작용에 담긴 멤버 정보로 바로 열고, 제출할 때 다시 조회한다',async t=>{
@@ -81,9 +82,17 @@ test('설정의 역할 선택을 모두 지워도 바로 저장하지 않고, �
   const cleared=interaction(MANAGER,'ui:roleset:mention_roles',{values:[]},'select');await f.handle(cleared);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[ALLOW_ROLE]);
   assert.match(cleared.replies.at(-1).content,/바꾸지 않았어요/);assert.ok(flat(cleared.replies.at(-1)).includes('ui:roleclear:mention_roles'));
-  const picked=interaction(MANAGER,'ui:roleset:mention_roles',{values:[DENY_ROLE]},'select');await f.handle(picked);
+  const previous=displayedButton(cleared.replies.at(-1),'모두 비우기');
+  const otherManager=actor(71,[MANAGER_ROLE]);f.add(otherManager);
+  const picked=interaction(otherManager,'ui:roleset:mention_roles',{values:[DENY_ROLE]},'select');await f.handle(picked);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[DENY_ROLE]);
-  const confirm=interaction(MANAGER,'ui:roleclear:mention_roles');await f.handle(confirm);
+  for(const id of [previous,'ui:roleclear:mention_roles']){
+    const stale=interaction(MANAGER,id);await f.handle(stale);
+    assert.match(stale.replies.at(-1).content,/다시 확인|다시 불러/);
+    assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[DENY_ROLE]);
+  }
+  const again=interaction(MANAGER,'ui:roleset:mention_roles',{values:[]},'select');await f.handle(again);
+  const confirm=interaction(MANAGER,displayedButton(again.replies.at(-1),'모두 비우기'));await f.handle(confirm);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).mention_roles),[]);assert.match(confirm.replies.at(-1).content,/모두 비웠어요/);
   const denied=interaction(MANAGER,'ui:roleclear:manager_roles');await f.handle(denied);
   assert.deepEqual(JSON.parse(f.store.guild(GUILD).manager_roles),[MANAGER_ROLE]);
@@ -96,14 +105,26 @@ test('신청 참여 조건과 템플릿 역할도 모두 지우면 기존 선택
   const cleared=interaction(HOST,`ui:condition:${eid}:allow_roles`,{values:[]},'select');await f.handle(cleared);
   assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[ALLOW_ROLE]);assert.match(cleared.replies.at(-1).content,/참여 가능 역할\*\*을 바꾸지 않았어요/);
   assert.ok(flat(cleared.replies.at(-1)).includes(`ui:conditionempty:${eid}:allow_roles`));
-  const confirm=interaction(HOST,`ui:conditionempty:${eid}:allow_roles`);await f.handle(confirm);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
+  const oldField=displayedButton(cleared.replies.at(-1),'참여 가능 역할 비우기'),oldBoth=displayedButton(cleared.replies.at(-1),'조건 해제');
+  f.engine.replaceConditions(GUILD,MANAGER,eid,'allow_roles',[DENY_ROLE]);
+  for(const id of [oldField,oldBoth]){
+    const stale=interaction(HOST,id);await f.handle(stale);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[DENY_ROLE]);
+  }
+  const fresh=interaction(HOST,`ui:condition:${eid}:allow_roles`,{values:[]},'select');await f.handle(fresh);
+  const confirm=interaction(HOST,displayedButton(fresh.replies.at(-1),'참여 가능 역할 비우기'));await f.handle(confirm);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
   const other=interaction(actor(34),`ui:conditionempty:${eid}:allow_roles`);f.add(actor(34));f.engine.replaceConditions(GUILD,HOST,eid,'deny_roles',[DENY_ROLE]);
   await f.handle(Object.assign(other,{customId:`ui:conditionempty:${eid}:deny_roles`}));assert.deepEqual(JSON.parse(f.store.event(eid).deny_roles),[DENY_ROLE]);
 
   const tid=f.engine.createTemplate(GUILD,MANAGER,'기본','문구');f.engine.updateTemplate(GUILD,MANAGER,tid,{deny_roles:[DENY_ROLE]});
   const tpl=interaction(MANAGER,`tpl:roles:${tid}:deny_roles`,{values:[]},'select');await f.handle(tpl);
   assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[DENY_ROLE]);assert.ok(flat(tpl.replies.at(-1)).includes(`tpl:rolesempty:${tid}:deny_roles`));
-  const tplConfirm=interaction(MANAGER,`tpl:rolesempty:${tid}:deny_roles`);await f.handle(tplConfirm);assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[]);
+  const templateField=displayedButton(tpl.replies.at(-1),'참여 차단 역할 비우기'),templateBoth=displayedButton(tpl.replies.at(-1),'역할 조건 해제');
+  f.engine.updateTemplate(GUILD,MANAGER,tid,{deny_roles:[ALLOW_ROLE]});
+  for(const id of [templateField,templateBoth]){
+    const stale=interaction(MANAGER,id);await f.handle(stale);assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[ALLOW_ROLE]);
+  }
+  const refreshed=interaction(MANAGER,`tpl:roles:${tid}:deny_roles`,{values:[]},'select');await f.handle(refreshed);
+  const tplConfirm=interaction(MANAGER,displayedButton(refreshed.replies.at(-1),'참여 차단 역할 비우기'));await f.handle(tplConfirm);assert.deepEqual(JSON.parse(f.engine.template(tid,GUILD).deny_roles),[]);
 });
 
 test('Discord가 응답 편집을 거부해도 오류를 삼키지 않고 안내 메시지로 다시 응답한다',async t=>{

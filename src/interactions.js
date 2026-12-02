@@ -2,7 +2,7 @@ import { isMessageChannel } from './channel-types.js';
 import { ButtonStyle, MessageFlags, PermissionFlagsBits,StringSelectMenuBuilder,ContainerBuilder,TextDisplayBuilder } from 'discord.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
-import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal } from './ui.js';
+import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { statuses } from './discord-transport.js';
@@ -14,6 +14,8 @@ import { commandAction } from './commands.js';
 
 const requireThat = (condition,message) => { if (!condition) throw new UserError(message); };
 const ROLES = { manager_roles:'관리 역할',condition_roles:'조건에 사용할 역할 목록',blocked_roles:'공통 참여 금지 역할',mention_roles:'이벤트 알림 역할' };
+const staleRolesNotice='현재 역할 목록을 다시 불러왔어요. 선택을 확인한 뒤 다시 비워주세요.';
+const withRoleNotice=view=>({...view,content:staleRolesNotice+'\n\n'+view.content});
 const parseInteger = value => /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
 const pageNumber = value => { const n=parseInteger(value || '0'); requireThat(Number.isSafeInteger(n)&&n>=0&&n<=50000,'페이지 번호가 잘못되었어요.'); return n; };
 // Discord sends the clicking member's roles and permissions with every guild interaction.
@@ -103,7 +105,7 @@ export function handler(engine,transport) {
     return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),
-      roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary),...(confirmClear?[btn(`ui:roleclear:${key}`,'모두 비우기',ButtonStyle.Danger)]:[])),
+      roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary),...(confirmClear?[btn(`ui:roleclear:${key}:${roleSelectionVersion(s[key])}`,'모두 비우기',ButtonStyle.Danger)]:[])),
     ]));
   }
   async function configureChannel(i,a,key,roleKind='condition_roles') {
@@ -356,8 +358,18 @@ export function handler(engine,transport) {
         engine.requireManager(i.guildId,a);
         if(action==='list')return await respond(i,flow.templateList(i.guildId,a,pageNumber(arg)));
         if(action==='toggle'){const t=engine.template(arg,i.guildId);engine.updateTemplate(i.guildId,a,arg,{enabled:!t.enabled});return await respond(i,await flow.templateView(i.guildId,a,arg));}
-        if(action==='clear'){engine.updateTemplate(i.guildId,a,arg,{allow_roles:[],deny_roles:[]});return await respond(i,await flow.templateView(i.guildId,a,arg));}
-        if(action==='rolesempty'){requireThat(['allow_roles','deny_roles'].includes(extra),'역할 조건을 확인해주세요.');engine.updateTemplate(i.guildId,a,arg,{[extra]:[]});return await respond(i,await flow.templateView(i.guildId,a,arg));}
+        if(action==='clear'||action==='rolesempty'){
+          const t=engine.template(arg,i.guildId);
+          if(action==='rolesempty'){
+            requireThat(['allow_roles','deny_roles'].includes(extra),'역할 조건을 확인해주세요.');
+            if(parts[4]!==roleSelectionVersion(t[extra]))return await respond(i,withRoleNotice(await flow.templateView(i.guildId,a,arg)));
+            engine.updateTemplate(i.guildId,a,arg,{[extra]:[]});
+          }else{
+            if(extra!==roleSelectionVersion(t.allow_roles,t.deny_roles))return await respond(i,withRoleNotice(await flow.templateView(i.guildId,a,arg)));
+            engine.updateTemplate(i.guildId,a,arg,{allow_roles:[],deny_roles:[]});
+          }
+          return await respond(i,await flow.templateView(i.guildId,a,arg));
+        }
       }
       requireThat(kind==='ui','유효하지 않은 버튼이에요.');
       if(action==='create')return await respond(i,flow.choose(i.guildId,a));
@@ -382,11 +394,23 @@ export function handler(engine,transport) {
         return await settingsView(i,a);
       }
       if (action==='roles') return await rolesView(i,a,arg);
-      if (action==='roleclear') {requireThat(Object.hasOwn(ROLES,arg),'역할 설정이 잘못되었어요.');engine.requireManager(i.guildId,a);if(arg==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');engine.configure(i.guildId,a,arg,[]);return await settingsView(i,a,arg,`**${ROLES[arg]}**을 모두 비웠어요.`);}
-      if (action==='conditionempty') {requireThat(['allow_roles','deny_roles'].includes(extra),'역할 조건을 확인해주세요.');engine.replaceConditions(i.guildId,a,arg,extra,[]);return await conditionView(i,a,arg);}
+      if (action==='roleclear') {
+        requireThat(Object.hasOwn(ROLES,arg),'역할 설정이 잘못되었어요.');
+        if(extra!==roleSelectionVersion(store.guild(i.guildId)[arg]))return await settingsView(i,a,arg,staleRolesNotice);
+        engine.configure(i.guildId,a,arg,[]);
+        return await settingsView(i,a,arg,`**${ROLES[arg]}**을 모두 비웠어요.`);
+      }
       if (action==='conditions') return await conditionView(i,a,arg);
-      if (action==='conditionclear') {
-        engine.clearConditions(i.guildId,a,arg);
+      if (action==='conditionempty'||action==='conditionclear') {
+        const e=engine.event(arg,i.guildId);
+        if(action==='conditionempty'){
+          requireThat(['allow_roles','deny_roles'].includes(extra),'역할 조건을 확인해주세요.');
+          if(parts[4]!==roleSelectionVersion(e[extra]))return await respond(i,withRoleNotice(await flow.conditions(i.guildId,a,arg)));
+          engine.replaceConditions(i.guildId,a,arg,extra,[]);
+        }else{
+          if(extra!==roleSelectionVersion(e.allow_roles,e.deny_roles))return await respond(i,withRoleNotice(await flow.conditions(i.guildId,a,arg)));
+          engine.clearConditions(i.guildId,a,arg);
+        }
         return await conditionView(i,a,arg);
       }
       if (action==='submit') {engine.submit(i.guildId,a,arg);return await renderEvent(i,a,arg);}

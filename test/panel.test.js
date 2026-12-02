@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Collection, EmbedBuilder, MessageFlags, ChannelType } from 'discord.js';
-import { fixture, actor, GUILD, HOST, MANAGER, OWNER, ALLOW_ROLE, DENY_ROLE } from './helpers.js';
+import { fixture, actor, displayedButton, GUILD, HOST, MANAGER, OWNER, ALLOW_ROLE, DENY_ROLE } from './helpers.js';
 import { handler } from '../src/interactions.js';
 import { PanelPublisher, entryPanel } from '../src/panel.js';
 import { createModal, contentModal, proofSettingsModal } from '../src/ui.js';
@@ -223,7 +223,8 @@ test('후보 목록에서 뺀 역할을 가진 초안·승인 대기는 재선�
   const f=setup(t),eid=await f.event({start:false});
   f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE]);f.engine.replaceConditions(GUILD,HOST,eid,'allow_roles',[ALLOW_ROLE]);
   f.engine.configure(GUILD,MANAGER,'condition_roles',[]);assert.throws(()=>f.engine.submit(GUILD,HOST,eid),/등록하지 않은/);
-  const clear=request(HOST,`ui:conditionclear:${eid}`);await f.handle(clear);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
+  const view=request(HOST,`ui:conditions:${eid}`);await f.handle(view);
+  const clear=request(HOST,displayedButton(view.replies[0],'조건 해제'));await f.handle(clear);assert.deepEqual(JSON.parse(f.store.event(eid).allow_roles),[]);
   f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE]);f.engine.replaceConditions(GUILD,HOST,eid,'allow_roles',[ALLOW_ROLE]);f.engine.submit(GUILD,HOST,eid);
   f.engine.configure(GUILD,MANAGER,'condition_roles',[]);assert.throws(()=>f.engine.approveEvent(GUILD,MANAGER,eid),/등록하지 않은/);
   assert.equal(f.store.event(eid).status,'PENDING');

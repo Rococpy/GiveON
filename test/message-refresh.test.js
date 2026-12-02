@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Collection } from 'discord.js';
 import { fixture,actor,interaction,GUILD,OTHER_GUILD,HOST,MANAGER,OWNER } from './helpers.js';
-import { DiscordTransport } from '../src/discord-transport.js';
+import { DiscordTransport,deadline } from '../src/discord-transport.js';
 import { handler } from '../src/interactions.js';
 import { commands } from '../src/commands.js';
 
@@ -19,6 +19,43 @@ function discord(f) {
 }
 const ids=body=>body.components.flatMap(r=>r.components||[]).map(c=>c.custom_id).filter(Boolean);
 async function pending(f,c) {const eid=await f.event({start:false});f.engine.submit(GUILD,HOST,eid);await f.engine.processJobs();return {eid,request:f.store.get("SELECT * FROM jobs WHERE kind='application' AND ref_id=?",eid)};}
+
+for(const lostResponse of [false,true]){
+  test(`당첨 원본의 수령 기한은 DB 확정 시각과 일치한다 (전송 응답 유실 ${lostResponse})`,async t=>{
+    const f=fixture(t),user=actor(4),eid=await f.event({participants:[user]});
+    const c=discord(f);
+    c.transport.member=f.transport.member.bind(f.transport);
+    await f.engine.processJobs();
+    if(lostResponse)c.unknown();
+    f.advance(60_001);await f.engine.tick();
+    const [claim]=f.claims(eid),marker=`job:winner:${claim.id}`;
+    const original=c.sent.find(message=>message.embeds?.[0]?.footer?.text===marker);
+    const field=()=>original.embeds[0].fields.find(item=>item.name==='수령 기한').value;
+    assert.match(field(),/게시 확인 후 1분 이내/);
+    if(lostResponse){
+      assert.equal(f.store.claim(claim.id).claim_deadline,0);
+      f.advance(120_000);await f.engine.processJobs();
+    }
+    const stored=f.store.claim(claim.id).claim_deadline;
+    assert.equal(stored,f.now()+60_000);
+    if(lostResponse){
+      c.editError(new Error('temporary edit failure'));await f.engine.processJobs();
+      assert.equal(f.store.get('SELECT status FROM jobs WHERE id=?',`winnerDeadline:${claim.id}`).status,'PENDING');
+      c.editError(null);f.advance(60_000);
+      f.engine.recover();
+    }else{
+      // A pre-upgrade notice already has an estimated timestamp and no edit job.
+      original.embeds[0].fields.find(item=>item.name==='수령 기한').value=deadline(stored-60_000);
+      f.store.run('DELETE FROM jobs WHERE id=?',`winnerDeadline:${claim.id}`);
+      f.engine.recover();
+    }
+    await f.engine.processJobs();
+    assert.equal(field(),deadline(stored));assert.equal(f.store.claim(claim.id).claim_deadline,stored);
+    assert.equal(c.sent.filter(message=>message.embeds?.[0]?.footer?.text===marker).length,1);
+    assert.deepEqual(c.edits.filter(edit=>edit.id===original.id).map(edit=>edit.allowedMentions),[{parse:[],repliedUser:false}]);
+    assert.deepEqual(ids(original),[`claim:${claim.id}`]);
+  });
+}
 
 test('승인 채널 원본에 대기·승인 상태, 처리자·시각과 공개 링크를 표시하고 처리 버튼을 제거한다',async t=>{
   const f=fixture(t),c=discord(f),{eid,request}=await pending(f,c),initial=c.history.get(request.message_id);

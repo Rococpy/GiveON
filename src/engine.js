@@ -745,6 +745,8 @@ export class Engine {
     this.store.run("UPDATE claims SET status='SUBMITTING',upload_until=NULL,upload_token=NULL WHERE status='UPLOADING'");
     this.store.run("UPDATE claims SET status='DELIVERY_UNKNOWN',last_error='RESTART_DURING_SEND' WHERE status='SENDING'");
     this.store.run("UPDATE jobs SET status='UNKNOWN' WHERE status='SENDING'");
+    // Also correct still-open notices posted before deadline updates were introduced.
+    for(const claim of this.store.all("SELECT c.id FROM claims c JOIN jobs j ON j.ref_id=c.id WHERE c.status='CLAIMABLE' AND j.kind='winner' AND j.status='DONE' AND j.channel_id IS NOT NULL AND j.message_id IS NOT NULL"))this.store.queue('winnerDeadline',claim.id,this.now());
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='REVIEW' AND proof IS NOT NULL"))this.store.queue('proof',claim.id,this.now(),`:host:${claim.proof_version}`);
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='SUBMITTING' AND feedback IS NOT NULL"))this.store.queue('rework',claim.id,this.now(),`:dm:${claim.proof_version}`);
     for (const row of this.store.all('SELECT id FROM events WHERE public_message_id IS NOT NULL')) this.markDirty(row.id);
@@ -785,7 +787,8 @@ export class Engine {
   }
   finishJob(job, message) {
     this.store.tx(() => {
-      this.store.run("UPDATE jobs SET status='DONE',message_id=?,channel_id=?,error_code=NULL WHERE id=?", message.id, message.channelId, job.id);
+      const finished=this.store.run("UPDATE jobs SET status='DONE',message_id=?,channel_id=?,error_code=NULL WHERE id=? AND status<>'DONE'", message.id, message.channelId, job.id);
+      if(!finished.changes)return;
       if (job.kind === 'start') {
         const event = this.store.event(job.ref_id);
         this.store.run('UPDATE events SET public_message_id=? WHERE id=?', message.id, event.id);
@@ -805,22 +808,25 @@ export class Engine {
       if (job.kind === 'winner') {
         const claim = this.store.claim(job.ref_id);
         const event = this.store.event(claim.event_id);
-        this.store.run("UPDATE claims SET status='CLAIMABLE',claim_deadline=? WHERE id=? AND status='ANNOUNCING'", this.now() + event.claim_ms, claim.id);
+        const now=this.now();
+        const opened=this.store.run("UPDATE claims SET status='CLAIMABLE',claim_deadline=? WHERE id=? AND status='ANNOUNCING'", now + event.claim_ms, claim.id);
+        if(opened.changes)this.store.queue('winnerDeadline',claim.id,now);
       }
     });
   }
   async processJobs() {
     for (const job of this.store.all("SELECT * FROM jobs WHERE status IN ('PENDING','UNKNOWN') AND next_at<=? ORDER BY created_at,id LIMIT 25", this.now())) {
       this.guard();
-      const claim = ['winner', 'proof', 'rework', 'denied', 'expired', 'received', 'deliveryIssue','hostReceived'].includes(job.kind) ? this.store.claim(job.ref_id) : null;
+      const claim = ['winner','winnerDeadline','proof','rework','denied','expired','received','deliveryIssue','hostReceived'].includes(job.kind) ? this.store.claim(job.ref_id) : null;
       const event = this.store.event(claim?.event_id || job.ref_id);
       if (!event) continue;
       if(job.kind==='closed'&&!event.public_message_id){
         this.store.run("UPDATE jobs SET status='DONE',error_code='UNPUBLISHED_EVENT' WHERE id=?",job.id);continue;
       }
-      if(['applicationUpdate','retireEvent'].includes(job.kind)) {
+      if(['applicationUpdate','retireEvent','winnerDeadline'].includes(job.kind)) {
         try {
           if(job.kind==='applicationUpdate')await this.transport.updateApplication(event);
+          else if(job.kind==='winnerDeadline')await this.transport.updateWinnerDeadline(claim);
           else await this.transport.retireEvent(job,event);
           this.guard();this.store.run("UPDATE jobs SET status='DONE',error_code=NULL WHERE id=?",job.id);
         } catch(error) {

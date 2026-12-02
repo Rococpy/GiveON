@@ -3,7 +3,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,ContainerBui
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
-import { eventTimesText } from './time-limits.js';
+import { eventTimesText,formatMinutes } from './time-limits.js';
 import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary } from './message-format.js';
 import { StatsCards,statsText,statsFilename,isStatsAttachment } from './stats-card.js';
 
@@ -192,6 +192,19 @@ export class DiscordTransport {
     if(message.author.id!==this.client.user.id)throw new Error('APPLICATION_MESSAGE_IDENTITY_MISMATCH');
     await channel.messages.edit(job.message_id,this.applicationView(this.store.event(event.id)));
   }
+  async updateWinnerDeadline(claim) {
+    const notice=this.store.get("SELECT channel_id,message_id FROM jobs WHERE id=? AND status='DONE'",`winner:${claim.id}`);
+    const channel=await this.client.channels.fetch(notice.channel_id);
+    const message=await channel.messages.fetch(notice.message_id);
+    const embed=message.embeds[0];
+    if(message.author.id!==this.client.user.id||embed?.footer?.text!==`job:winner:${claim.id}`)throw new Error('WINNER_MESSAGE_IDENTITY_MISMATCH');
+    const index=embed.fields.findIndex(field=>field.name==='수령 기한');
+    if(index<0)throw new Error('WINNER_DEADLINE_FIELD_MISSING');
+    const field=embed.fields[index],value=deadline(claim.claim_deadline);
+    if(field.value===value)return;
+    const updated=EmbedBuilder.from(embed).spliceFields(index,1,{...field,value});
+    await channel.messages.edit(message.id,{embeds:[updated],allowedMentions:{parse:[],repliedUser:false}});
+  }
   async retireEvent(job,event) {
     return this.publicLock(event.id,async()=>{
     const channel=await this.client.channels.fetch(job.channel_id),message=await channel.messages.fetch(job.message_id);
@@ -304,7 +317,7 @@ export class DiscordTransport {
         case 'winner':
           content = `<@${claim.user_id}>`; users.push(claim.user_id);
           embed.setTitle('당첨을 축하해요!').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n${event.proof_required?'수령 버튼을 누른 뒤 **5분 안에 인증 자료**를 제출해주세요.':isDirect(this.store,event.id,claim.slot)?'수령 버튼을 누르면 주최자와 연락할 수 있도록 개인 DM으로 안내해요.':'수령 버튼을 누르면 개인 DM으로 상품을 보내드려요.'}\n\n당첨 번호: \`${claim.id}\``)
-            .addFields({name:'수령 기한',value:deadline(claim.claim_deadline||Date.now()+event.claim_ms),inline:true},{name:'전달 방식',value:isDirect(this.store,event.id,claim.slot)?'실물 · 주최자 연락':'디지털 · 개인 DM',inline:true});
+            .addFields({name:'수령 기한',value:claim.claim_deadline?deadline(claim.claim_deadline):`당첨 안내 게시 확인 후 ${formatMinutes(event.claim_ms/60_000)} 이내`,inline:true},{name:'전달 방식',value:isDirect(this.store,event.id,claim.slot)?'실물 · 주최자 연락':'디지털 · 개인 DM',inline:true});
           components = [row(button(`claim:${claim.id}`, '수령', ButtonStyle.Success))];
           break;
         case 'proof':
