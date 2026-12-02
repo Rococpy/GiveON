@@ -1,4 +1,4 @@
-import { ButtonStyle, MessageFlags, PermissionFlagsBits, ChannelType,StringSelectMenuBuilder } from 'discord.js';
+import { ButtonStyle, MessageFlags, PermissionFlagsBits, ChannelType,StringSelectMenuBuilder,ContainerBuilder,TextDisplayBuilder } from 'discord.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
 import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal } from './ui.js';
@@ -22,7 +22,17 @@ export function handler(engine,transport) {
   const flow=new DraftFlow(engine,transport);
   const setup=new SetupFlow(engine,transport);
   const proof=new ProofFlow(engine),moderation=new ModerationFlow(engine,transport);
-  const respond=(i,value) => i.editReply({ content:'',embeds:[],components:[],attachments:[],allowedMentions:{parse:[]},...value });
+  const v2Replies=new WeakSet();
+  const respond=(i,value) => {
+    const nativeCard=Boolean(Number(value.flags||0)&MessageFlags.IsComponentsV2);
+    if(nativeCard||v2Replies.has(i)){
+      v2Replies.add(i);
+      const components=nativeCard?value.components:[new ContainerBuilder().setAccentColor(0xed4245).addTextDisplayComponents(new TextDisplayBuilder().setContent(value.content||'현재 상태를 다시 확인해주세요.')),...(value.components||[])];
+      // A V2 reply cannot return to legacy content, including on pagination errors.
+      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[]}});
+    }
+    return i.editReply({content:'',embeds:[],components:[],attachments:[],allowedMentions:{parse:[]},...value});
+  };
   const draft=(gid,actor,eid) => {
     const event=engine.event(eid,gid);
     requireThat(event.owner_id===actor.userId&&event.status==='DRAFT','본인의 신청 전 초안에서만 설정할 수 있어요.');
@@ -122,7 +132,13 @@ export function handler(engine,transport) {
       const parts=(i.customId||'').split(':'),[kind,action,arg,extra]=parts;
       const command=chat?commandAction(i):null;
       const mayOpenModal=(chat&&command==='init')||(button&&((kind==='host'&&['new','edit'].includes(action))||(kind==='setup'&&action==='open')||(kind==='ui'&&['prizeform','proofsettings','timelimits','applicationlimits','applicationstorage'].includes(action))||['claim','ereject'].includes(kind)||(kind==='flow'&&(['details','prize','product','replacecustom'].includes(action)||(action==='custom'&&arg==='new')))||(kind==='tpl'&&['new','meta','proof'].includes(action))))||(select&&kind==='flow'&&(action==='replacetemplate'||(action==='template'&&arg==='new')));
-      const defer=()=>i.message?.flags?.has(MessageFlags.Ephemeral)&&typeof i.deferUpdate==='function' ? i.deferUpdate() : i.deferReply({flags:MessageFlags.Ephemeral});
+      const defer=()=>{
+        if(i.message?.flags?.has(MessageFlags.Ephemeral)&&typeof i.deferUpdate==='function'){
+          if(i.message.flags.has(MessageFlags.IsComponentsV2))v2Replies.add(i);
+          return i.deferUpdate();
+        }
+        return i.deferReply({flags:MessageFlags.Ephemeral});
+      };
       if(!mayOpenModal) await defer();
       a=modal&&kind==='form'&&action==='proof'?{userId:i.user.id,roles:[],isBot:i.user.bot}:await transport.member(i.guildId,i.user.id);
       requireThat(a,'서버 멤버 정보를 확인하지 못했어요.');

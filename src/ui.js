@@ -1,10 +1,10 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType, escapeMarkdown } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType, escapeMarkdown,ContainerBuilder,SeparatorBuilder,MessageFlags } from 'discord.js';
 import { statuses, deadline } from './discord-transport.js';
 import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { productNameLabel } from './delivery.js';
 import { PARTICIPANTS_PER_PAGE } from './engine.js';
-import { clip } from './message-format.js';
+import { clip,eventColor } from './message-format.js';
 
 export const btn = (id,label,style=ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 export const row = (...components) => new ActionRowBuilder().addComponents(components);
@@ -108,11 +108,17 @@ export function listView(title,rows,page,prefix,optionPrefix,format) {
 export function participantsView(event,people) {
   const safe=value=>escapeMarkdown(String(value).replace(/[<>\r\n]/g,' '));
   const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${/^\d{15,22}$/.test(id)?`<@${id}>`:'알 수 없는 사용자'}`);
-  return payload(`**참가자 목록 · ${safe(event.title)}**\n총 ${people.total}명 · ${people.page+1}/${people.pages}페이지\n\n${lines.join('\n')||'아직 참가자가 없어요.'}`,[row(
+  const card=new ContainerBuilder().setAccentColor(eventColor(event.status))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**`))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')||'아직 참가자가 없어요.'))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# 총 ${people.total}명 · ${people.page+1}/${people.pages}페이지`));
+  return {flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[]},components:[card,row(
     btn(`ui:participants:${event.id}:${people.page-1}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
     btn(`ui:participants:${event.id}:${people.page+1}`,'다음',ButtonStyle.Secondary).setDisabled(people.page+1>=people.pages),
     btn(`ui:participants:${event.id}:${people.page}`,'새로고침',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary),
-  )]);
+  )]};
 }
 export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=false) {
   if(manage)engine.requireManager(guildId,actor);

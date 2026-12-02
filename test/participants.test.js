@@ -6,16 +6,16 @@ import { handler } from '../src/interactions.js';
 import { DiscordTransport } from '../src/discord-transport.js';
 import { eventView,participantsView } from '../src/ui.js';
 
-function request(user,eid,page=0,ephemeral=false) {
+function request(user,eid,page=0,ephemeral=false,v2=false) {
   return {customId:`ui:participants:${eid}:${page}`,guildId:GUILD,user:{id:user.userId},replies:[],
-    ...(ephemeral?{message:{flags:{has:flag=>flag===MessageFlags.Ephemeral}}}:{}),
+    ...(ephemeral||v2?{message:{flags:{has:flag=>(ephemeral&&flag===MessageFlags.Ephemeral)||(v2&&flag===MessageFlags.IsComponentsV2)}}}:{}),
     inGuild:()=>true,isChatInputCommand:()=>false,isButton:()=>true,isModalSubmit:()=>false,isAnySelectMenu:()=>false,
     async deferReply(options){this.flags=options.flags;this.deferred=true;},async deferUpdate(){this.updated=true;this.deferred=true;},
     async editReply(value){this.replies.push(value);},async reply(value){this.replies.push(value);},
   };
 }
-const buttons=view=>view.components.flatMap(row=>row.toJSON().components);
-const text=value=>{const node=value?.toJSON?value.toJSON():value;return [node.content||'',...(node.components||[]).map(text)].join('');};
+const buttons=view=>{const found=[];const visit=value=>{const c=value.toJSON?value.toJSON():value;if(c.type===2)found.push(c);for(const child of c.components||[])visit(child);};view.components.forEach(visit);return found;};
+const text=value=>{const node=value?.toJSON?value.toJSON():value;return [node.content||'',...(node.components||[]).map(text)].filter(Boolean).join('\n');};
 
 test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 같은 메시지에서 페이지를 넘긴다',async t=>{
   const f=fixture(t),users=Array.from({length:32},(_,index)=>actor(index+10)),viewer=actor(999);f.add(viewer);
@@ -23,15 +23,16 @@ test('공개 참가자 버튼은 목록만 개인에게 표시하고 15명씩 �
   f.transport.participantNames=async(gid,ids)=>{assert.equal(gid,GUILD);lookups.push(ids);return ids.map(id=>`서버 회원 ${users.findIndex(u=>u.userId===id)+1}`);};
   const handle=handler(f.engine,f.transport),first=request(viewer,eid);await handle(first);
   assert.equal(first.flags,MessageFlags.Ephemeral);
-  const view=first.replies[0];assert.match(view.content,/총 32명 · 1\/3페이지/);
+  const view=first.replies[0],copy=text(view);assert.match(copy,/총 32명 · 1\/3페이지/);
+  assert.equal(view.flags,MessageFlags.IsComponentsV2);assert.equal(view.content,null);assert.equal(view.components[0].toJSON().type,17);
   assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
-  assert.equal(view.content.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
-  assert.ok(view.content.includes(`1. <@${users[0].userId}>\n`));assert.ok(view.content.endsWith(`15. <@${users[14].userId}>`));
+  assert.equal(copy.split('\n').filter(line=>/^\d+\./.test(line)).length,15);
+  assert.ok(copy.includes(`1. <@${users[0].userId}>\n`));assert.ok(copy.includes(`15. <@${users[14].userId}>`));
   assert.deepEqual(view.embeds,[]);assert.doesNotMatch(JSON.stringify(view),/상품 목록|이벤트 취소|상품-/);
   assert.deepEqual(view.allowedMentions,{parse:[]});assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,false);
-  const second=request(viewer,eid,1,true);await handle(second);assert.equal(second.updated,true);assert.equal(second.flags,undefined);
-  assert.match(second.replies[0].content,/총 32명 · 2\/3페이지/);assert.ok(second.replies[0].content.includes(`16. <@${users[15].userId}>`));assert.ok(second.replies[0].content.endsWith(`30. <@${users[29].userId}>`));
-  const third=request(viewer,eid,2,true);await handle(third);assert.ok(third.replies[0].content.endsWith(`31. <@${users[30].userId}>\n32. <@${users[31].userId}>`));assert.equal(buttons(third.replies[0])[1].disabled,true);
+  const second=request(viewer,eid,1,true,true);await handle(second);assert.equal(second.updated,true);assert.equal(second.flags,undefined);
+  assert.match(text(second.replies[0]),/총 32명 · 2\/3페이지/);assert.ok(text(second.replies[0]).includes(`16. <@${users[15].userId}>`));assert.ok(text(second.replies[0]).includes(`30. <@${users[29].userId}>`));
+  const third=request(viewer,eid,2,true,true);await handle(third);assert.ok(text(third.replies[0]).includes(`31. <@${users[30].userId}>\n32. <@${users[31].userId}>`));assert.equal(buttons(third.replies[0])[1].disabled,true);
   assert.deepEqual(lookups,[]); // Native mentions resolve names without per-member REST calls.
   const publicButtons=new DiscordTransport({},f.store,f.encryption).eventComponents(f.store.event(eid))[0].toJSON().components;
   assert.deepEqual(publicButtons.map(button=>button.label),['참여','참여 취소','참가자 목록']);assert.equal(publicButtons[2].custom_id,`ui:participants:${eid}:0`);
@@ -43,7 +44,7 @@ test('참여 취소·빈 목록·오래된 페이지는 현재 참여 신청 기
   for(const user of users.slice(0,-1))f.engine.leave(GUILD,user,eid);
   assert.deepEqual(f.engine.participants(GUILD,HOST,eid,99),{total:0,page:0,pages:1,users:[]});
   const view=participantsView(f.store.event(eid),f.engine.participants(GUILD,HOST,eid,99),[]);
-  assert.match(view.content,/총 0명 · 1\/1페이지/);assert.match(view.content,/아직 참가자가 없/);assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,true);
+  assert.match(text(view),/총 0명 · 1\/1페이지/);assert.match(text(view),/아직 참가자가 없/);assert.equal(buttons(view)[0].disabled,true);assert.equal(buttons(view)[1].disabled,true);
   assert.equal(new Set(buttons(view).map(b=>b.custom_id)).size,buttons(view).length);
 });
 test('목록 버튼은 다른 서버·미공개 신청·잘못된 페이지를 이름 조회 전에 차단한다',async t=>{
@@ -80,8 +81,8 @@ test('참가자 이름은 선택 서버 닉네임을 우선하고 계정 이름�
 test('목록은 검증한 사용자 멘션만 만들고 제목·외부 이름의 주입을 막으며 상세에는 참가자 버튼만 연결한다',async t=>{
   const f=fixture(t),users=Array.from({length:15},(_,n)=>actor(n+10)),eid=await f.event({participants:users});
   const view=participantsView({...f.store.event(eid),title:'*'.repeat(100)},f.engine.participants(GUILD,HOST,eid),users.map(()=>'*'.repeat(32)+'\n<@123>'));
-  assert.ok(view.content.length<2000);assert.doesNotMatch(view.content,/<@123>/);assert.match(view.content,/\\\*/);assert.equal([...view.content.matchAll(/<@\d{15,22}>/g)].length,15);assert.deepEqual(view.allowedMentions,{parse:[]});
-  assert.doesNotMatch(participantsView(f.store.event(eid),{total:1,page:0,pages:1,users:['<@123>']}).content,/<@123>/);
+  assert.ok(text(view).length<2000);assert.doesNotMatch(text(view),/<@123>/);assert.match(text(view),/\\\*/);assert.equal([...text(view).matchAll(/<@\d{15,22}>/g)].length,15);assert.deepEqual(view.allowedMentions,{parse:[]});
+  assert.doesNotMatch(text(participantsView(f.store.event(eid),{total:1,page:0,pages:1,users:['<@123>']})),/<@123>/);
   f.transport.eventEmbed=event=>new DiscordTransport({},f.store,f.encryption).eventEmbed(event);
   const internal=eventView(f.engine,f.transport,GUILD,MANAGER,eid,0,true);
   assert.ok(buttons(internal).some(b=>b.custom_id===`ui:eventclaims:${eid}:0`));assert.ok(buttons(internal).some(b=>b.custom_id===`ui:participants:${eid}:0`));
@@ -91,5 +92,14 @@ test('참가자 목록은 Discord의 중복 custom_id 검사를 통과하고 응
   const f=fixture(t),user=actor(10),eid=await f.event({participants:[user]});f.transport.participantNames=async()=>['서버 회원'];
   const handle=handler(f.engine,f.transport),i=request(HOST,eid);let calls=0;const errors=[];t.mock.method(console,'error',value=>errors.push(value));
   i.editReply=async value=>{calls++;const ids=buttons(value).map(b=>b.custom_id);assert.equal(new Set(ids).size,ids.length);if(calls===1)throw Object.assign(Error('Discord response rejection'),{code:50035});i.replies.push(value);};
-  await assert.doesNotReject(handle(i));assert.equal(calls,2);assert.match(errors[0],/50035/);assert.match(i.replies[0].content,/처리 중 오류/);
+  await assert.doesNotReject(handle(i));assert.equal(calls,2);assert.match(errors[0],/50035/);assert.match(text(i.replies[0]),/처리 중 오류/);assert.equal(i.replies[0].flags,MessageFlags.IsComponentsV2);assert.equal(i.replies[0].content,null);
+});
+test('기존 개인 목록을 카드로 전환하고 V2 페이지 오류도 카드 응답을 유지한다',async t=>{
+  const f=fixture(t),eid=await f.event(),handle=handler(f.engine,f.transport);
+  const legacy=request(HOST,eid,0,true);await handle(legacy);assert.equal(legacy.updated,true);assert.equal(legacy.replies[0].content,null);assert.equal(legacy.replies[0].flags,MessageFlags.IsComponentsV2);
+  const invalid=request(HOST,eid,'bad',true,true);await handle(invalid);assert.match(text(invalid.replies[0]),/페이지/);assert.equal(invalid.replies[0].flags,MessageFlags.IsComponentsV2);assert.equal(invalid.replies[0].content,null);assert.deepEqual(invalid.replies[0].embeds,[]);
+});
+test('공개 V2 이벤트의 참여는 별도 개인 응답으로 처리하고 원본 카드로 오인하지 않는다',async t=>{
+  const f=fixture(t),user=actor(12),eid=await f.event();f.add(user);const i=request(user,eid,0,false,true);i.customId=`join:${eid}`;
+  await handler(f.engine,f.transport)(i);assert.equal(i.flags,MessageFlags.Ephemeral);assert.equal(i.updated,undefined);assert.notEqual(i.replies[0].flags,MessageFlags.IsComponentsV2);assert.match(i.replies[0].content,/참여/);
 });
