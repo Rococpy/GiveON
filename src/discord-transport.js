@@ -4,7 +4,7 @@ import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
 import { isDirect,deliverySummary,productInfo } from './delivery.js';
 import { eventTimesText,formatMinutes } from './time-limits.js';
-import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary,editMentions } from './message-format.js';
+import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary } from './message-format.js';
 import { StatsCards,statsText,statsFilename,isStatsAttachment } from './stats-card.js';
 
 export const statuses = {
@@ -453,11 +453,11 @@ export class DiscordTransport {
     const digest=fingerprint(rendered.body),previous=this.publicViews.get(event.id);
     if(previous?.messageId===event.public_message_id&&previous.digest===digest)return {retry:rendered.fallback,retryAfterMs:5000,unchanged:true};
     if(!current())return {stale:true};this.guard?.();
-    // The card is posted without user pings; edits list the host so every viewer sees the name.
-    try{await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:editMentions(rendered.body)});}catch(error){
+    // The host on the public card is never mentioned, on the first post or on any refresh.
+    try{await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});}catch(error){
       if(rendered.fallback||!attachmentError(error))throw error;
       rendered=await this.eventMessage(this.store.event(event.id),roles,{message,textOnly:true,isCurrent:current});if(rendered.stale)return {stale:true};
-      await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:editMentions(rendered.body)});rendered.fallback=true;
+      await channel.messages.edit(event.public_message_id,{...rendered.body,content:null,embeds:[],allowedMentions:{parse:[]}});rendered.fallback=true;
     }
     if(['COMPLETED','CANCELLED','REJECTED'].includes(event.status))this.publicViews.delete(event.id);else this.publicViews.set(event.id,{messageId:event.public_message_id,digest:fingerprint(rendered.body)});
     return {retry:rendered.fallback,retryAfterMs:5000};

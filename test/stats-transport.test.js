@@ -30,7 +30,7 @@ test('기존 공개 메시지를 V2 이미지 카드로 편집하고 기타 첨�
   const image=c.message.attachments.find(a=>isStatsAttachment(a.name)),renders=cards.snapshot().renders;
   f.store.run('UPDATE events SET ends_at=ends_at+1000 WHERE id=?',eid);await c.transport.updateEvent(f.store.event(eid));
   assert.equal(cards.snapshot().renders,renders);assert.equal(c.edits.at(-1).files,undefined);assert.ok(c.edits.at(-1).attachments.some(a=>a.id===image.id));
-  const count=c.edits.length;await c.transport.updateEvent(f.store.event(eid));assert.equal(c.edits.length,count);assert.deepEqual(c.edits.at(-1).allowedMentions,{parse:[],users:[HOST.userId]});
+  const count=c.edits.length;await c.transport.updateEvent(f.store.event(eid));assert.equal(c.edits.length,count);assert.deepEqual(c.edits.at(-1).allowedMentions,{parse:[]});
 });
 test('렌더링·이미지 업로드 실패는 텍스트로 대체하고 같은 데이터도 정상화 시 이미지를 복구한다',async t=>{
   const f=fixture(t),eid=await f.event();let broken=true;
@@ -93,6 +93,6 @@ test('Discord가 기존 통계 첨부 참조를 거절해도 최신 상태를 �
   f.engine.stopEvent(GUILD,MANAGER,eid);
   const outcome=await c.transport.updateEvent(f.store.event(eid));
   assert.equal(outcome.retry,true);assert.match(contents(c.edits[0]),/강제 종료/);
-  assert.deepEqual(c.edits[0].attachments,[{id:'keep'}]);assert.deepEqual(c.edits[0].allowedMentions,{parse:[],users:[HOST.userId]});
+  assert.deepEqual(c.edits[0].attachments,[{id:'keep'}]);assert.deepEqual(c.edits[0].allowedMentions,{parse:[]});
   assert.equal(c.edits[0].components[0].toJSON().components.at(-1).components[0].disabled,true);
 });

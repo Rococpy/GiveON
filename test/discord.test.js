@@ -119,7 +119,7 @@ test('새 공개 카드는 자동 역할을 멘션하지 않고 기존 알림 �
   f.engine.configure(GUILD,OWNER,'mention_roles',[]);
   await transport.updateEvent(f.store.event(eid),{textOnly:true});
   checkLayout(c.channel.lastEdit);
-  assert.deepEqual(c.channel.lastEdit.allowedMentions,{parse:[],users:[HOST.userId]});
+  assert.deepEqual(c.channel.lastEdit.allowedMentions,{parse:[]});
 });
 
 test('참여·취소와 역할 해제 후 응답이 거절돼도 오류 안내를 돌려준다',async t=>{
@@ -230,5 +230,5 @@ test('기존 공개 이벤트는 같은 메시지에서 임베드를 제거하�
   await new DiscordTransport(c.client,f.store,f.encryption).updateEvent({...event,public_message_id:'old'});
   assert.equal(c.channel.lastEdit.flags,MessageFlags.IsComponentsV2);assert.deepEqual(c.channel.lastEdit.embeds,[]);assert.equal(c.channel.lastEdit.content,null);
   const body=JSON.stringify(c.channel.lastEdit.components);assert.equal(body.split(`<@${HOST.userId}>`).length-1,1);assert.ok(body.includes('<@&100000000000030>'));
-  assert.deepEqual(c.channel.lastEdit.allowedMentions,{parse:[],users:[HOST.userId]});
+  assert.deepEqual(c.channel.lastEdit.allowedMentions,{parse:[]});
 });
