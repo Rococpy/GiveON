@@ -28,6 +28,7 @@ async function ready(f,user=OWNER) {
 test('초기설정은 Label 안의 채널·역할 선택 팝업이며 모두 완료 전에는 게시·설정 저장을 하지 않는다',async t=>{
   const f=setup(t),before=f.store.guild(GUILD),modal=f.flow.start(GUILD,OWNER,PANEL).toJSON(),token=f.token();
   assert.equal(modal.components.length,4);assert.deepEqual(modal.components.slice(1).map(c=>c.component.type),[8,8,8]);
+  assert.ok(modal.components.slice(1).every(c=>JSON.stringify(c.component.channel_types)===JSON.stringify([ChannelType.GuildText,ChannelType.GuildAnnouncement])));
   assert.equal(modal.components[1].component.default_values[0].id,PANEL);assert.equal(f.calls.length,0);
   await f.flow.submitChannels(GUILD,OWNER,token,fieldData(),f.guild);
   const roles=f.flow.modal(GUILD,OWNER,token,'roles').toJSON();assert.equal(roles.components.length,5);
@@ -35,6 +36,13 @@ test('초기설정은 Label 안의 채널·역할 선택 팝업이며 모두 완
   f.flow.submitRoles(GUILD,OWNER,token,fieldData(channelData,{condition_roles:[ALLOW_ROLE]}));
   assert.deepEqual(f.store.guild(GUILD),before);assert.equal(f.calls.length,0);
   f.flow.cancel(GUILD,OWNER,token);assert.deepEqual(f.store.guild(GUILD),before);assert.equal(f.calls.length,0);
+});
+test('초기설정과 최종 재검증은 공지 채널을 허용하고 포럼 채널을 거절한다',async t=>{
+  const f=setup(t);for(const channel of f.channels.values())channel.type=ChannelType.GuildAnnouncement;
+  const token=await ready(f);await f.flow.finish(GUILD,OWNER,token,f.guild);
+  assert.equal(f.store.guild(GUILD).event_channel,EVENT);assert.deepEqual(f.calls,[PANEL]);
+  f.channels.get(EVENT).type=ChannelType.GuildForum;
+  await assert.rejects(f.flow.validateChannels(f.guild,channelData),/텍스트 채널 또는 공지 채널/);
 });
 test('완료 버튼만 설정을 저장하고 실행 채널과 별도로 선택한 안내 채널에 게시한다',async t=>{
   const f=setup(t),token=await ready(f);

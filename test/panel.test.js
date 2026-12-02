@@ -48,6 +48,13 @@ test('공개 안내는 일반 이용 버튼 네 개만 제공하고 관리자 �
   assert.equal(JSON.stringify(entryPanel(GUILD)).includes('ui:admin'),false);
 });
 
+test('신청 안내는 공지 채널에도 게시하고 기존 메시지를 재사용한다',async t=>{
+  const f=setup(t),c=panelClient(),publisher=new PanelPublisher(c.client,f.store);c.first.type=ChannelType.GuildAnnouncement;
+  const first=await publisher.ensure(c.guild,c.first.id),second=await publisher.ensure(c.guild,c.first.id);
+  assert.equal(first.id,second.id);assert.equal(c.sent.length,1);assert.equal(c.first.history.get(first.id).edits,1);
+  assert.equal(f.store.get('SELECT channel_id FROM panels WHERE guild_id=?',GUILD).channel_id,c.first.id);
+});
+
 test('이용 안내는 DB와 멤버 조회 없이 즉시 개인 응답으로 제공한다',async t=>{
   const f=setup(t),help=request(HOST,'ui:help');
   f.engine.guard=()=>{throw new Error('DB unavailable');};

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { ButtonStyle, ChannelSelectMenuBuilder, ChannelType, PermissionFlagsBits, ModalBuilder, LabelBuilder, RoleSelectMenuBuilder, TextDisplayBuilder } from 'discord.js';
+import { ButtonStyle, ChannelSelectMenuBuilder, PermissionFlagsBits, ModalBuilder, LabelBuilder, RoleSelectMenuBuilder, TextDisplayBuilder } from 'discord.js';
+import { MESSAGE_CHANNEL_TYPES, isMessageChannel } from './channel-types.js';
 import { UserError } from './engine.js';
 import { btn, row, payload } from './ui.js';
 
@@ -46,7 +47,7 @@ export class SetupFlow {
     if(step==='channels') {
       modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('완료 전에는 신청 안내를 게시하지 않습니다.\n신청 안내와 이벤트 채널은 같아도 됩니다. 검수 채널은 별도로 선택하세요.'));
       for(const [key,label] of Object.entries(CHANNELS)) {
-        const menu=new ChannelSelectMenuBuilder().setCustomId(key).setPlaceholder('채널 선택').setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1).setRequired(true);
+        const menu=new ChannelSelectMenuBuilder().setCustomId(key).setPlaceholder('채널 선택').setChannelTypes(...MESSAGE_CHANNEL_TYPES).setMinValues(1).setMaxValues(1).setRequired(true);
         if(data[key])menu.setDefaultChannels(data[key]);modal.addLabelComponents(new LabelBuilder().setLabel(label).setChannelSelectMenuComponent(menu));
       }
     } else {
@@ -100,7 +101,7 @@ export class SetupFlow {
     const me=await guild.members.fetchMe();
     for(const [key,label] of Object.entries(CHANNELS)) {
       const channel=await guild.channels.fetch(data[key]).catch(()=>null);
-      check(channel?.type===ChannelType.GuildText&&channel.guildId===guild.id,`${label}을 이 서버의 텍스트 채널로 선택해주세요.`);
+      check(isMessageChannel(channel)&&channel.guildId===guild.id,`${label}을 이 서버의 텍스트 채널 또는 공지 채널로 선택해주세요.`);
       const permissions=[PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory];
       if(key!=='panel_channel')permissions.push(PermissionFlagsBits.EmbedLinks,PermissionFlagsBits.AttachFiles);
       check(channel.permissionsFor(me)?.has(permissions),`${label}에서 봇의 보기·전송·기록 읽기 권한을 확인해주세요.${key!=='panel_channel'?' 임베드·파일 첨부 권한도 필요해요.':''}`);

@@ -1,4 +1,5 @@
-import { ButtonStyle, MessageFlags, PermissionFlagsBits, ChannelType,StringSelectMenuBuilder,ContainerBuilder,TextDisplayBuilder } from 'discord.js';
+import { isMessageChannel } from './channel-types.js';
+import { ButtonStyle, MessageFlags, PermissionFlagsBits,StringSelectMenuBuilder,ContainerBuilder,TextDisplayBuilder } from 'discord.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
 import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal } from './ui.js';
@@ -87,7 +88,7 @@ export function handler(engine,transport) {
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
     if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
-    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n채널과 역할을 여기서 바로 선택하세요. 선택 즉시 저장됩니다.\n현재 역할 설정: **${ROLES[key]}**${key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':''}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
+    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':''}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),
       roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary)),
@@ -96,10 +97,23 @@ export function handler(engine,transport) {
   async function configureChannel(i,a,key,roleKind='condition_roles') {
     engine.requireManager(i.guildId,a);
     requireThat(['event_channel','manager_channel'].includes(key),'지원하지 않는 채널 설정이에요.');
-    const guild=await i.client.guilds.fetch(i.guildId), channel=await guild.channels.fetch(i.values[0]);
+    requireThat(Object.hasOwn(ROLES,roleKind),'지원하지 않는 역할 설정이에요.');
+    if(roleKind==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
+    requireThat(Array.isArray(i.values)&&i.values.length<=1,'채널을 하나만 선택해주세요.');
+    if(!i.values.length)return settingsView(i,a,roleKind,'기존 채널 설정을 유지했어요. 변경할 채널을 선택해주세요.');
+    requireThat(/^\d{15,22}$/.test(i.values[0]),'채널을 다시 선택해주세요.');
+    const guild=await i.client.guilds.fetch(i.guildId);
+    const channel=await guild.channels.fetch(i.values[0]).catch(error=>{
+      if([10003,50001,50013].includes(error.code))throw new UserError('채널이 삭제되었거나 봇이 접근할 수 없어요. 채널과 권한을 확인하고 다시 선택해주세요.');
+      throw error;
+    });
     const me=await guild.members.fetchMe();
-    requireThat(channel?.type===ChannelType.GuildText&&channel.guildId===i.guildId,'이 서버의 텍스트 채널을 선택해주세요.');
+    requireThat(isMessageChannel(channel)&&channel.guildId===i.guildId,'이 서버의 텍스트 채널 또는 공지 채널을 선택해주세요.');
     requireThat(channel.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.EmbedLinks,PermissionFlagsBits.AttachFiles,PermissionFlagsBits.ReadMessageHistory]),'봇에게 채널 보기·전송·임베드·첨부·기록 읽기 권한이 필요해요.');
+    a=await transport.member(i.guildId,i.user.id);
+    requireThat(a,'서버 멤버 정보를 확인하지 못했어요.');
+    engine.requireManager(i.guildId,a);
+    if(roleKind==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId),other=key==='event_channel'?'manager_channel':'event_channel';
     requireThat(channel.id!==s[other],'공개 채널과 관리 채널은 서로 달라야 해요.');
     if(key==='manager_channel')requireThat(channel.id!==store.get('SELECT channel_id FROM panels WHERE guild_id=?',i.guildId)?.channel_id,'승인 채널은 신청 안내 채널과 달라야 해요.');

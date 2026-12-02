@@ -1,5 +1,6 @@
+import { isMessageChannel } from './channel-types.js';
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 
 export const entryPanel = guildId => ({
   content:'## GiveON · 이벤트 센터\n이벤트 신청부터 참여·수령까지 한 곳에서 진행하세요.\n\n**새 이벤트 열기** → 이벤트 신청\n**이어서 진행하기** → 내 신청 · 내 당첨',
@@ -25,7 +26,7 @@ export class PanelPublisher {
     const previous = this.store.get('SELECT * FROM panels WHERE guild_id=?', guild.id);
     const me = await guild.members.fetchMe();
     const required = [PermissionFlagsBits.ViewChannel,PermissionFlagsBits.SendMessages,PermissionFlagsBits.ReadMessageHistory];
-    const usable = channel => channel?.type === ChannelType.GuildText && channel.permissionsFor(me)?.has(required);
+    const usable = channel => isMessageChannel(channel) && channel.permissionsFor(me)?.has(required);
     let channel;
     const wanted = preferredChannelId || previous?.channel_id || this.store.guild(guild.id).event_channel;
     if (wanted) channel = await guild.channels.fetch(wanted).catch(() => null);

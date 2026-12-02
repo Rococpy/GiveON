@@ -1,4 +1,5 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType, escapeMarkdown,ContainerBuilder,SeparatorBuilder,MessageFlags } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, escapeMarkdown,ContainerBuilder,SeparatorBuilder,MessageFlags } from 'discord.js';
+import { MESSAGE_CHANNEL_TYPES } from './channel-types.js';
 import { statuses, deadline } from './discord-transport.js';
 import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
@@ -89,8 +90,8 @@ export function conditionMenu(id,placeholder,roles,selected=[]) {
     .addOptions(roles.map(role=>({label:role.name.slice(0,100),value:role.id,default:defaults.has(role.id)}))));
 }
 export function channelMenu(key,label,current,context='condition_roles') {
-  const menu = new ChannelSelectMenuBuilder().setCustomId(`ui:channelset:${key}:${context}`).setPlaceholder(label).setChannelTypes(ChannelType.GuildText).setMinValues(1).setMaxValues(1);
-  if (current) menu.setDefaultChannels(current);
+  // Current channels are shown in the settings text. No default chip to clear first.
+  const menu = new ChannelSelectMenuBuilder().setCustomId(`ui:channelset:${key}:${context}`).setPlaceholder(label).setChannelTypes(...MESSAGE_CHANNEL_TYPES).setMinValues(0).setMaxValues(1);
   return row(menu);
 }
 export function listView(title,rows,page,prefix,optionPrefix,format) {
