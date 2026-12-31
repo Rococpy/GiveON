@@ -150,6 +150,15 @@ export class Engine {
     }
     this.store.run(`UPDATE guilds SET ${key}=? WHERE id=?`, value, guildId);
   }
+  setRepeatLimit(guildId,actor,lookback) {
+    this.guard();this.requireManager(guildId,actor);
+    if(!Number.isInteger(lookback)||lookback<0||lookback>100)fail('연속 당첨 제한은 0~100 사이의 정수로 입력해주세요.');
+    if(this.store.repeatLimit(guildId)===lookback)return;
+    this.store.run(`INSERT INTO guild_draw_rules(guild_id,lookback,updated_by,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(guild_id) DO UPDATE SET lookback=excluded.lookback,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
+      guildId,lookback,actor.userId,this.now());
+    for(const event of this.store.all("SELECT id FROM events WHERE guild_id=? AND status='RUNNING'",guildId))this.markDirty(event.id);
+  }
   timeLimits(guildId) {
     const saved=this.store.get('SELECT duration_min,duration_max,claim_min,claim_max FROM guild_time_limits WHERE guild_id=?',guildId);
     return {...DEFAULT_TIME_LIMITS,...saved};
@@ -500,9 +509,9 @@ export class Engine {
     const vacant = this.store.all("SELECT slot FROM prizes WHERE event_id=? AND status='AVAILABLE' ORDER BY slot", eventId);
     if (!vacant.length) return this.closeIfDone(eventId);
     this.store.tx(() => {
-      // Participation checks are done when joining. Exclude past winners only within this event.
-      const entries = this.store.all(`SELECT user_id FROM entries e WHERE event_id=? AND NOT EXISTS
-        (SELECT 1 FROM claims c WHERE c.event_id=e.event_id AND c.user_id=e.user_id)`, eventId);
+      const excluded=[eventId,...this.store.drawExclusions(event)];
+      const entries=this.store.all(`SELECT user_id FROM entries e WHERE event_id=? AND NOT EXISTS
+        (SELECT 1 FROM claims c WHERE c.event_id IN (${excluded.map(()=>'?').join(',')}) AND c.user_id=e.user_id)`,eventId,...excluded);
       const winners = draw(entries.map(entry => entry.user_id), vacant.length, this.rng);
       const grouped = this.store.winnerList(eventId);
       // Events with older individual notices keep that format for their remaining awards.
@@ -1060,7 +1069,7 @@ export class Engine {
       const ended=this.store.all("SELECT id FROM events WHERE status='RUNNING' AND ends_at<=?",this.now());
       this.store.run("UPDATE events SET status='DRAWN' WHERE status='RUNNING' AND ends_at<=?", this.now());
       for(const event of ended)this.markDirty(event.id,true);
-      for (const event of this.store.all("SELECT id FROM events WHERE status='DRAWN'")) {
+      for (const event of this.store.all("SELECT id FROM events WHERE status='DRAWN' ORDER BY ends_at,started_at,id")) {
         try { await this.fillVacancies(event.id); }
         catch {
           this.guard();

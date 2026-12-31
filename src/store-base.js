@@ -4,6 +4,31 @@ export class StoreBase {
     this.run('INSERT OR IGNORE INTO guilds(id) VALUES (?)',id);
     return this.get('SELECT * FROM guilds WHERE id=?',id);
   }
+  repeatLimit(guildId) {
+    return this.get('SELECT lookback FROM guild_draw_rules WHERE guild_id=?',guildId)?.lookback??0;
+  }
+  // 첫 추첨 순서와 당시의 제한 횟수를 고정한다. 재추첨은 회차를 추가하지 않는다.
+  drawExclusions(event) {
+    const gid=event.guild_id;
+    let rule=this.get('SELECT seq,lookback FROM event_draw_rules WHERE event_id=?',event.id);
+    if(!rule){
+      if(this.get('SELECT id FROM claims WHERE event_id=? LIMIT 1',event.id))return [];
+      // 업데이트 이전 당첨 이력은 서버별 최초 추첨 순서로 한 번만 가져온다.
+      if(!this.get('SELECT seq FROM event_draw_rules WHERE guild_id=? LIMIT 1',gid)){
+        this.run(`INSERT INTO event_draw_rules(event_id,guild_id,lookback)
+          SELECT a.event_id,e.guild_id,0 FROM audit a JOIN events e ON e.id=a.event_id
+          WHERE e.guild_id=? AND a.action='DRAWN'
+          GROUP BY a.event_id,e.guild_id ORDER BY MIN(a.id)`,gid);
+      }
+      const lookback=this.repeatLimit(gid);
+      this.run('INSERT INTO event_draw_rules(event_id,guild_id,lookback) VALUES (?,?,?)',event.id,gid,lookback);
+      rule=this.get('SELECT seq,lookback FROM event_draw_rules WHERE event_id=?',event.id);
+    }
+    if(!rule.lookback)return [];
+    if(!Number.isInteger(rule.lookback)||rule.lookback<1||rule.lookback>100)throw new Error('Invalid draw window');
+    return this.all(`SELECT event_id FROM event_draw_rules WHERE guild_id=? AND seq<? ORDER BY seq DESC LIMIT ${rule.lookback}`,gid,rule.seq)
+      .map(row=>row.event_id);
+  }
   event(id) {return this.get('SELECT * FROM events WHERE id=?',id);}
   claim(id) {return this.get('SELECT * FROM claims WHERE id=?',id);}
   winnerList(eventId) {return this.get('SELECT * FROM jobs WHERE id=?',`winnerList:${eventId}`);}

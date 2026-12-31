@@ -237,3 +237,19 @@ test('조건 후보 역할 보유자는 후보 목록 관리 권한을 얻지 �
   assert.throws(()=>f.engine.configure(GUILD,user,'condition_roles',[DENY_ROLE]),/관리자만/);
   assert.throws(()=>f.engine.replaceConditions(GUILD,user,eid,'allow_roles',[ALLOW_ROLE]),/다른 사람/);
 });
+
+test('서버 설정의 연속 당첨 제한은 관리자만 켜고 끌 수 있다',async t=>{
+  const f=setup(t);
+  f.store.run("INSERT INTO panels(guild_id,channel_id,message_id,state,updated_at) VALUES (?,?,'panel','READY',?)",GUILD,'100000000000022',Date.now());
+  const press=async(user,id)=>{const i=request(user,id,{},'button',true);await f.handle(i);return i.replies[0];};
+  const view=await press(MANAGER,'ui:channels');
+  assert.ok(view.components.length<=5&&view.components.every(r=>r.toJSON().components.length<=5));
+  assert.match(JSON.stringify(view),/ui:repeatlimit/);
+  const open=request(MANAGER,'ui:repeatlimit',{},'button',true);await f.handle(open);
+  assert.equal(open.modal.toJSON().custom_id,'form:repeatlimit');
+  const submit=async(user,lookback)=>{const i=request(user,'form:repeatlimit',{lookback},'modal',true);await f.handle(i);return i.replies[0];};
+  await submit(HOST,'3');assert.equal(f.store.repeatLimit(GUILD),0);
+  assert.match((await submit(MANAGER,'3')).content,/최근 3회/);
+  await submit(MANAGER,'1.5');assert.equal(f.store.repeatLimit(GUILD),3);
+  await submit(MANAGER,'0');assert.equal(f.store.repeatLimit(GUILD),0);
+});

@@ -2,7 +2,7 @@ import { ButtonStyle, MessageFlags, PermissionFlagsBits,StringSelectMenuBuilder,
 import { isMessageChannel } from './channel-types.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
-import { btn, row, back, payload, createModal, applicationNotesModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
+import { btn, row, back, payload, createModal, applicationNotesModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,repeatLimitModal,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
 import { confirmPublicNotice } from './discord-transport.js';
@@ -109,11 +109,12 @@ export function handler(engine,transport) {
     requireThat(Object.hasOwn(ROLES,key),'지원하지 않는 역할 설정이에요.');
     if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
+    const limited=store.repeatLimit(i.guildId);
     const roleHint=key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':key==='mention_roles'?'\n이벤트가 게시된 뒤 별도 메시지로 멘션할 역할입니다. 모두 비우면(선택을 지운 뒤 **모두 비우기**) 시작 알림을 보내지 않습니다.':'';
-    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n채널과 역할은 선택하면 바로 저장돼요. 채널을 비우면 기존 설정을 유지해요.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
+    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n채널과 역할은 선택하면 바로 저장돼요. 채널을 비우면 기존 설정을 유지해요.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n연속 당첨 제한: **${limited?'최근 '+limited+'회':'꺼짐'}**\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),
-      roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary),...(confirmClear?[btn(`ui:roleclear:${key}:${roleSelectionVersion(s[key])}`,'모두 비우기',ButtonStyle.Danger)]:[])),
+      roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),...(confirmClear?[]:[btn('ui:repeatlimit','연속 당첨 제한',ButtonStyle.Secondary)]),btn('ui:admin','관리자로',ButtonStyle.Secondary),...(confirmClear?[btn(`ui:roleclear:${key}:${roleSelectionVersion(s[key])}`,'모두 비우기',ButtonStyle.Danger)]:[])),
     ]));
   }
   async function configureChannel(i,a,key,roleKind='condition_roles') {
@@ -169,7 +170,7 @@ export function handler(engine,transport) {
       const claimAction=button&&['claim','claimlist','claimping'].includes(kind);
       const command=chat?commandAction(i):null;
       const reviewEdit=select&&kind==='flow'&&action==='reviewedit'&&i.values.length===1?i.values[0]:null;
-      const mayOpenModal=['details','notes'].includes(reviewEdit)||(chat&&command==='init')||claimAction||(button&&((kind==='host'&&['new','edit'].includes(action))||(kind==='setup'&&action==='open')||(kind==='ui'&&['prizeform','proofsettings','timelimits','applicationlimits','applicationstorage'].includes(action))||kind==='ereject'||(kind==='flow'&&(['details','prize','product','replacecustom','applicationnotes'].includes(action)||(action==='custom'&&arg==='new')))||(kind==='tpl'&&['new','meta','proof'].includes(action))))||(select&&kind==='flow'&&(action==='replacetemplate'||(action==='template'&&arg==='new')));
+      const mayOpenModal=['details','notes'].includes(reviewEdit)||(chat&&command==='init')||claimAction||(button&&((kind==='host'&&['new','edit'].includes(action))||(kind==='setup'&&action==='open')||(kind==='ui'&&['prizeform','proofsettings','repeatlimit','timelimits','applicationlimits','applicationstorage'].includes(action))||kind==='ereject'||(kind==='flow'&&(['details','prize','product','replacecustom','applicationnotes'].includes(action)||(action==='custom'&&arg==='new')))||(kind==='tpl'&&['new','meta','proof'].includes(action))))||(select&&kind==='flow'&&(action==='replacetemplate'||(action==='template'&&arg==='new')));
       const defer=()=>{
         if(i.message?.flags?.has(MessageFlags.Ephemeral)&&typeof i.deferUpdate==='function'){
           if(i.message.flags.has(MessageFlags.IsComponentsV2))v2Replies.add(i);
@@ -206,6 +207,7 @@ export function handler(engine,transport) {
         let form;
         if(kind==='ui'&&['applicationlimits','applicationstorage'].includes(action)){setup.requireReady(i.guildId,a);form=applicationLimitsModal(engine.applicationLimits(i.guildId),action==='applicationstorage');}
         if(kind==='flow'&&arg==='new'&&['custom','template'].includes(action)&&engine.resumableDraft(i.guildId,a)){await defer();return await respond(i,flow.choose(i.guildId,a));}
+        if(kind==='ui'&&action==='repeatlimit'){setup.requireReady(i.guildId,a);form=repeatLimitModal(store.repeatLimit(i.guildId));}
         if(kind==='ui'&&action==='timelimits'){setup.requireReady(i.guildId,a);form=timeLimitsModal(engine.timeLimits(i.guildId));}
         if(kind==='flow'&&action==='custom'&&arg==='new')form=createModal(null,engine.timeLimits(i.guildId));
         if(kind==='flow'&&['replacecustom','replacetemplate'].includes(action)){
@@ -281,6 +283,11 @@ export function handler(engine,transport) {
           const keys=action==='applicationstorage'?['draft_idle_days','prize_mib']:['max_drafts','max_pending','cooldown_minutes','daily_limit'];
           engine.setApplicationLimits(i.guildId,a,Object.fromEntries(keys.map(key=>[key,parseInteger(i.fields.getTextInputValue(key))])));
           return await settingsView(i,a,'condition_roles','신청 제한을 저장했어요.');
+        }
+        if(action==='repeatlimit'){
+          setup.requireReady(i.guildId,a);
+          engine.setRepeatLimit(i.guildId,a,parseInteger(i.fields.getTextInputValue('lookback')));
+          return await settingsView(i,a,'condition_roles','다음 최초 추첨부터 적용돼요. 이미 추첨한 이벤트의 재추첨 기준은 유지돼요.');
         }
         if(action==='timelimits') {
           setup.requireReady(i.guildId,a);

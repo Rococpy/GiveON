@@ -86,6 +86,12 @@ export class Store extends StoreBase {
       CREATE TABLE IF NOT EXISTS notification_prefs (
         user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS guild_draw_rules (
+        guild_id TEXT PRIMARY KEY, lookback INTEGER NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS event_draw_rules (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, guild_id TEXT NOT NULL,
+        lookback INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS draw_order ON event_draw_rules(guild_id,seq);
       CREATE TABLE IF NOT EXISTS guild_time_limits (
         guild_id TEXT PRIMARY KEY REFERENCES guilds(id),
         duration_min INTEGER NOT NULL, duration_max INTEGER NOT NULL,

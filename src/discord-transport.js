@@ -162,7 +162,10 @@ export class DiscordTransport {
     const closes=event.status==='STARTING'?'게시가 확인되면 시작해요.':event.ends_at?deadline(event.ends_at):event.status==='RUNNING'?`게시 후 ${formatMinutes(event.duration_ms/60_000)}`:'';
     const closing=closes?`**${event.status==='STARTING'?'참여 시작':'참여 마감'}** · ${closes}`:'';
     const products=`### 상품 (${event.winner_count}개)\n${productSummary(this.store,this.vault,event)}`;
-    const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
+    const limited=['STARTING','RUNNING'].includes(event.status)
+      ?this.store.repeatLimit(event.guild_id)
+      :this.store.get('SELECT lookback FROM event_draw_rules WHERE event_id=?',event.id)?.lookback;
+    const guidance=[limited?`**연속 당첨 제한** · 추첨 시 같은 서버의 최근 ${limited}회 당첨자(재추첨 포함)는 제외돼요.`:'',conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ID: ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
     const fixed=[mentions,header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);

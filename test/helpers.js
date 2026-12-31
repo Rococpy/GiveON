@@ -15,7 +15,7 @@ function testStore() {
   // 위에서 검증한 전용 테스트 DB만 초기화합니다. 운영 DB 이름은 허용하지 않습니다.
   // 이전 테스트 DB에 남은 구 신고 메타데이터만 초기화합니다. 운영 DB에는 접근하지 않습니다.
   if(store.columns('reports').length)store.run('DELETE FROM reports');
-  for(const table of ['prize_uploads','draft_activity','guild_application_limits','guild_time_limits','notification_prefs','host_blocks','direct_events','audit','jobs','claims','entries','draft_steps','prizes','events','panels','setup_sessions','event_templates','guilds','runtime_lock'])store.run(`DELETE FROM ${table}`);
+  for(const table of ['event_draw_rules','guild_draw_rules','prize_uploads','draft_activity','guild_application_limits','guild_time_limits','notification_prefs','host_blocks','direct_events','audit','jobs','claims','entries','draft_steps','prizes','events','panels','setup_sessions','event_templates','guilds','runtime_lock'])store.run(`DELETE FROM ${table}`);
   return store;
 }
 

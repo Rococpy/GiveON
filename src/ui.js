@@ -50,6 +50,10 @@ export function applicationNotesModal(event) {
     input('review_note','검수 요청사항 (선택)',MAX_REVIEW_NOTE,true,false,event.review_note,'주최자와 서버 검수 관리자만 확인할 수 있어요.'),
   );
 }
+export function repeatLimitModal(count) {
+  return new ModalBuilder().setCustomId('form:repeatlimit').setTitle('연속 당첨 제한').addLabelComponents(
+    input('lookback','최근 몇 회의 당첨자를 제외할까요?',3,false,true,String(count),'0은 제한 없음, 1~100은 같은 서버에서 제외할 이벤트 수예요. 재추첨 당첨자도 포함해요.'));
+}
 export function timeLimitsModal(limits) {
   return new ModalBuilder().setCustomId('form:timelimits').setTitle('진행·수령 시간 범위 설정')
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(`현재: ${timeLimitsText(limits)}\n분 단위 정수로 입력해주세요. 이미 진행 중인 이벤트의 시간은 유지됩니다.`))
