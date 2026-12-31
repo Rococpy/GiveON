@@ -2,12 +2,14 @@ import { ButtonStyle, ChannelType, MessageFlags,EmbedBuilder } from 'discord.js'
 import { UserError } from './engine.js';
 import { readContent, files } from './media.js';
 import { btn, row, back, payload, contentModal, reasonModal } from './ui.js';
-import { statuses, deadline } from './discord-transport.js';
+import { deadline } from './discord-transport.js';
 import { editMentions } from './message-format.js';
 
 const check=(ok,message)=>{if(!ok)throw new UserError(message);};
 const number=value=>/^\d+$/.test(value||'')?Number(value):NaN;
 const hostActions=new Set(['pview','pstatus','papprove','pdeny','prework']);
+
+import { statusLabel,messageColors } from './presentation.js';
 
 export class ProofFlow {
   constructor(engine) {this.engine=engine;this.store=engine.store;}
@@ -42,25 +44,27 @@ export class ProofFlow {
   hostView(context,withProof=false,inGuild=false) {
     const {guildId,actor,cid}=context,{claim,event}=this.engine.proofReviewer(guildId,actor,cid);
     const direct=this.engine.direct(event.id,claim.slot);
-    let text=`**${event.title} · 인증 검수**\n당첨자: <@${claim.user_id}>\n${claim.slot}번 상품: ${this.engine.product(event,claim.slot,true).name}\n전달 방식: ${direct?'실물·직접 전달':'디지털 자동 전달'}\n상태: **${claim.status==='DELIVERED'&&direct?'주최자 연락 안내 완료':statuses[claim.status]}**\n당첨 번호: ${cid}`;
+    let text=`**인증 검수 · ${event.title}**\n${statusLabel(claim.status,direct)} · 당첨자 <@${claim.user_id}>\n${claim.slot}번 상품 · ${this.engine.product(event,claim.slot,true).name} (${direct?'실물':'디지털'})`;
     const actions=[],value=payload(text);
     if(claim.status==='REVIEW') {
-      actions.push(btn(`pview:${cid}`,'인증 자료 보기',ButtonStyle.Primary),btn(`papprove:${cid}:${claim.proof_version}`,'승인·자동 지급',ButtonStyle.Success),
-        btn(`prework:${cid}:${claim.proof_version}`,'보완 요청',ButtonStyle.Secondary),btn(`pdeny:${cid}:${claim.proof_version}`,'최종 거절·리롤',ButtonStyle.Danger));
+      actions.push(btn(`pview:${cid}`,'인증 자료 보기',ButtonStyle.Secondary),btn(`papprove:${cid}:${claim.proof_version}`,direct?'인증 승인·연락 안내':'인증 승인·상품 지급',ButtonStyle.Success),
+        btn(`prework:${cid}:${claim.proof_version}`,'보완 요청',ButtonStyle.Secondary),btn(`pdeny:${cid}:${claim.proof_version}`,'인증 거절·재추첨',ButtonStyle.Danger));
+      value.content+=`\n제출 ${claim.proof_version}차`;
       if(withProof) {
         const {content}=this.engine.viewProof(guildId,actor,cid);
-        value.content+=`\n제출 버전: ${claim.proof_version}`;
-        value.embeds=[new EmbedBuilder().setColor(0x5865f2).setTitle('제출한 인증 자료').setDescription(content.text||'(이미지만 제출됨)')];value.files=files(content,'proof');
+        value.embeds=[new EmbedBuilder().setColor(messageColors.info).setTitle('제출한 인증 자료').setDescription(content.text||'(이미지만 제출됨)')];value.files=files(content,'proof');
       }
     } else if(claim.status==='SUBMITTING')value.content+=`\n보완 제출 대기 · 기한 ${deadline(claim.submit_deadline)}`;
-    else if(claim.status==='DELIVERED')value.content+=`\n${direct?'주최자 연락 안내를 전달했습니다.':'상품 지급을 완료했습니다.'} 봇 DB의 상품·인증 원문을 삭제했습니다.`;
-    actions.push(btn(`pstatus:${cid}`,'상태 확인',ButtonStyle.Secondary));value.components=[row(...actions)];
+    else if(claim.status==='DELIVERED')value.content+=`\n${direct?'당첨자에게 주최자 연락 방법을 안내했어요.':'당첨자에게 상품을 보냈어요.'} 봇 보관 원문을 삭제했어요.`;
+    value.content+=`\n-# 당첨 번호: ${cid}`;
+    const refresh=btn(`pstatus:${cid}`,'상태 확인',ButtonStyle.Secondary);
+    value.components=actions.length?[row(...actions.slice(0,3)),row(...actions.slice(3),refresh)]:[row(refresh)];
     if(inGuild)value.components.push(back());
     return value;
   }
   winnerView(context,inGuild=false) {
     const {claim,event}=this.engine.claim(context.cid,context.guildId),actions=[];
-    let text=`**${event.title} · 인증 제출**\n${claim.slot}번 상품: ${this.engine.product(event,claim.slot,true).name}\n당첨 번호: ${claim.id}\n상태: **${claim.status==='DELIVERED'&&this.engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}**`;
+    let text=`**${statusLabel(claim.status,this.engine.direct(event.id,claim.slot))}**\n${event.title} · ${claim.slot}번 상품 ${this.engine.product(event,claim.slot,true).name}`;
     if(claim.status==='SUBMITTING') {
       text+=`\n제출 기한: ${deadline(claim.submit_deadline)}`;
       if(claim.feedback)text+=`\n보완 요청: ${this.engine.vault.open(claim.feedback,`feedback:${claim.id}`).text}`;
@@ -68,7 +72,7 @@ export class ProofFlow {
     } else if(claim.status==='REVIEW')text+='\n주최자 검수를 기다리고 있어요.';
     else if(claim.status==='DELIVERY_FAILED')text+='\n서버 안내의 내 당첨에서 상품 전달을 다시 시도해주세요.';
     actions.push(btn(`proofstatus:${claim.id}`,'상태 확인',ButtonStyle.Secondary));
-    return payload(text,[row(...actions),...(inGuild?[back()]:[])]);
+    return payload(text+`\n-# 당첨 번호: ${claim.id}`,[row(...actions),...(inGuild?[back()]:[])]);
   }
   async handle(i) {
     let context;

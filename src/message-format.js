@@ -1,14 +1,12 @@
 import { productInfo,productNameLabel } from './delivery.js';
 
-export const messageColors={active:0x57f287,pending:0xfee75c,ended:0x949ba4,error:0xed4245,info:0x5865f2};
-export function eventColor(status){
-  if(['CANCELLED','REJECTED','DENIED','DELIVERY_FAILED','DELIVERY_UNKNOWN'].includes(status))return messageColors.error;
-  if(['COMPLETED','EXPIRED'].includes(status))return messageColors.ended;
-  if(['DRAFT','PENDING','STARTING','REVIEW','SUBMITTING'].includes(status))return messageColors.pending;
-  if(status==='DRAWN')return messageColors.info;
-  return messageColors.active;
-}
+export { messageColors,eventColor } from './presentation.js';
+export const MAX_EXTRA_DESCRIPTION=600;
+export const MAX_REVIEW_NOTE=500;
+export const publicDescription=event=>[event.description,event.description_extra].filter(Boolean).join('\n\n');
+export const reviewNoteText=event=>event.review_note?`**검수 요청사항 · 주최자와 검수 관리자만 열람**\n${event.review_note}`:'';
 export function clip(value,max){
+  if(max<=0)return '';
   const text=String(value||'');if(text.length<=max)return text;
   let head=text.slice(0,Math.max(0,max-1));if(/[\uD800-\uDBFF]$/.test(head))head=head.slice(0,-1);
   return head+'…';
@@ -22,7 +20,7 @@ export function roleConditions(event,limit=20){
   return lines.join('\n');
 }
 export function roleConditionFields(event){
-  const text=roleConditions(event);if(!text)return [];
+  const text=roleConditions(event,25);if(!text)return [];
   if(text.length<=1024)return [{name:'참여 조건',value:text}];
   return [['allow_roles','참여 가능 · 하나 이상'],['deny_roles','참여 차단']].map(([key,name])=>({name,value:JSON.parse(event[key]||'[]').map(id=>`<@&${id}>`).join(' ')})).filter(field=>field.value);
 }

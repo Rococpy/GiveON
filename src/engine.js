@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { draw } from './draw.js';
-import { isDirect,deliverySummary,productInfo } from './delivery.js';
+import { isDirect,deliverySummary,productInfo,dmErrorCode } from './delivery.js';
 import { DEFAULT_TIME_LIMITS,timeRangeText } from './time-limits.js';
 import { DEFAULT_APPLICATION_LIMITS,APPLICATION_LIMIT_RANGES,attachmentBytes } from './application-limits.js';
 import { EventUpdates } from './event-updates.js';
+import { MAX_EXTRA_DESCRIPTION,MAX_REVIEW_NOTE } from './message-format.js';
 
 export const PROOF_MS = 5 * 60_000;
 export const PARTICIPANTS_PER_PAGE = 15;
@@ -14,6 +15,7 @@ const list = value => JSON.parse(value || '[]');
 const hasRole = (actor, roles) => roles.some(id => actor.roles.includes(id));
 const id = () => randomBytes(8).toString('hex');
 const activeClaim = "status NOT IN ('EXPIRED','DENIED','DELIVERED')";
+const winnerEditKinds = new Set(['winnerDeadline','winnerUpdate','expired']);
 export const DRAFT_TITLE='새 이벤트 (상품 등록 전)';
 // Event title made from product 1: "상품명" or "상품명 외 n개". A private name shows as "비공개 상품"
 // and becomes the real name only when it is revealed after delivery. Fits the 100-character title.
@@ -26,7 +28,6 @@ export function productTitle(product,winners){
 export class Engine {
   constructor(store, vault, transport, { owners = [], now = Date.now, guard = () => {}, rng, publicUpdates={} } = {}) {
     Object.assign(this, { store, vault, transport, owners, now, guard, rng });
-    this.drawing = new Set();
     this.dirty = new Set();
     this.ticking = false;
     transport.guard=guard;
@@ -290,6 +291,17 @@ export class Engine {
       this.touchDraft(eventId);
     });
   }
+  updateDraftNotes(guildId,actor,eventId,descriptionExtra,reviewNote) {
+    this.guard();
+    const event=this.event(eventId,guildId);
+    if(event.owner_id!==actor.userId||event.status!=='DRAFT')fail('본인의 초안에서만 추가 내용을 바꿀 수 있어요.');
+    if(typeof descriptionExtra!=='string'||descriptionExtra.length>MAX_EXTRA_DESCRIPTION)fail(`공개 추가 설명은 ${MAX_EXTRA_DESCRIPTION}자 이내로 입력해주세요.`);
+    if(typeof reviewNote!=='string'||reviewNote.length>MAX_REVIEW_NOTE)fail(`검수 요청사항은 ${MAX_REVIEW_NOTE}자 이내로 입력해주세요.`);
+    this.store.tx(()=>{
+      this.store.run('UPDATE events SET description_extra=?,review_note=? WHERE id=?',descriptionExtra.trim(),reviewNote.trim(),eventId);
+      this.touchDraft(eventId);
+    });
+  }
   // Recompute an automatic title (no-op for events whose host typed a title).
   refreshTitle(eventId){
     const event=this.store.event(eventId);
@@ -482,58 +494,77 @@ export class Engine {
     if(result.changes)this.markDirty(eventId,false);
   }
   async fillVacancies(eventId) {
-    if (this.drawing.has(eventId)) return;
-    this.drawing.add(eventId);
-    try {
-      const event = this.store.event(eventId);
-      if (event?.status !== 'DRAWN') return;
-      const slots = this.store.all("SELECT slot FROM prizes WHERE event_id=? AND status='AVAILABLE' ORDER BY slot", eventId);
-      if (!slots.length) return this.closeIfDone(eventId);
-      // 과거 당첨자는 이 이벤트에서만 제외합니다. 다른 이벤트의 이력은 조회하지 않습니다.
+    this.guard();
+    const event = this.store.event(eventId);
+    if (event?.status !== 'DRAWN') return;
+    const vacant = this.store.all("SELECT slot FROM prizes WHERE event_id=? AND status='AVAILABLE' ORDER BY slot", eventId);
+    if (!vacant.length) return this.closeIfDone(eventId);
+    this.store.tx(() => {
+      // Participation checks are done when joining. Exclude past winners only within this event.
       const entries = this.store.all(`SELECT user_id FROM entries e WHERE event_id=? AND NOT EXISTS
         (SELECT 1 FROM claims c WHERE c.event_id=e.event_id AND c.user_id=e.user_id)`, eventId);
-      const eligible = [];
-      for (const entry of entries) {
-        const member = await this.transport.member(event.guild_id, entry.user_id);
-        if (this.eligibility(event, member)) eligible.push(entry.user_id);
-      }
-      this.guard();
-      this.store.tx(() => {
-        if (this.store.event(eventId).status !== 'DRAWN') return;
-        const vacant = this.store.all("SELECT slot FROM prizes WHERE event_id=? AND status='AVAILABLE' ORDER BY slot", eventId);
-        const previous = new Set(this.store.all('SELECT user_id FROM claims WHERE event_id=?', eventId).map(row => row.user_id));
-        const winners = draw(eligible.filter(userId => !previous.has(userId)), vacant.length, this.rng);
-        for (let i = 0; i < vacant.length; i++) {
-          const slot = vacant[i].slot;
-          const winner = winners[i];
-          if (!winner) {
-            this.store.run("UPDATE prizes SET status='EXHAUSTED',secret=NULL WHERE event_id=? AND slot=?", eventId, slot);
-            continue;
-          }
-          const claimId = id();
-          this.store.run(`INSERT INTO claims(id,event_id,slot,user_id,status,claim_deadline,created_at,delivery_nonce)
-            VALUES (?,?,?,?,'ANNOUNCING',0,?,?)`, claimId, eventId, slot, winner, this.now(), id());
-          this.store.run("UPDATE prizes SET status='ASSIGNED' WHERE event_id=? AND slot=?", eventId, slot);
-          this.store.queue('winner', claimId, this.now());
-          this.store.audit(eventId, claimId, 'DRAWN', winner, this.now());
+      const winners = draw(entries.map(entry => entry.user_id), vacant.length, this.rng);
+      const grouped = this.store.winnerList(eventId);
+      // Events with older individual notices keep that format for their remaining awards.
+      const firstGroup = !grouped && event.winner_count > 1 && winners.length > 0 &&
+        !this.store.get('SELECT id FROM claims WHERE event_id=? LIMIT 1', eventId);
+      const now = this.now();
+      if (firstGroup) this.store.queue('winnerList', eventId, now);
+      const replacements = [];
+      for (let i = 0; i < vacant.length; i++) {
+        const slot = vacant[i].slot;
+        const winner = winners[i];
+        const previousClaim=this.store.get(`SELECT a.claim_id FROM audit a JOIN claims c ON c.id=a.claim_id
+          WHERE c.event_id=? AND c.slot=? AND a.action IN ('EXPIRED','MANUAL_REROLL','PROOF_DENY')
+          ORDER BY a.id DESC LIMIT 1`,eventId,slot);
+        if(previousClaim)this.store.queue('winnerUpdate',previousClaim.claim_id,now,':reroll-result');
+        if (!winner) {
+          this.store.run("UPDATE prizes SET status='EXHAUSTED',secret=NULL WHERE event_id=? AND slot=?", eventId, slot);
+          continue;
         }
-      });
-      this.markDirty(eventId);
-      this.closeIfDone(eventId);
-    } finally { this.drawing.delete(eventId); }
+        const claimId = id();
+        this.store.run(`INSERT INTO claims(id,event_id,slot,user_id,status,claim_deadline,created_at,delivery_nonce)
+          VALUES (?,?,?,?,'ANNOUNCING',0,?,?)`, claimId, eventId, slot, winner, now, id());
+        this.store.run("UPDATE prizes SET status='ASSIGNED' WHERE event_id=? AND slot=?", eventId, slot);
+        if (grouped) replacements.push(claimId);
+        else if (!firstGroup) this.store.queue('winner', claimId, now);
+        this.store.audit(eventId, claimId, 'DRAWN', winner, now);
+      }
+      this.store.queueWinnerPings(replacements, now);
+    });
+    this.markDirty(eventId);
+    this.closeIfDone(eventId);
+  }
+  requireClaimUnexpired(claim,now=this.now()) {
+    if (claim.status==='EXPIRED') fail('이 당첨은 종료됐어요. 내 당첨에서 상태를 확인해주세요.');
+    if (claim.status==='CLAIMABLE' && claim.claim_deadline<=now) fail('수령 기한이 지났어요. 내 당첨에서 상태를 확인해주세요.');
+  }
+  ownEventClaim(guildId, actor, eventId) {
+    const event = this.event(eventId, guildId);
+    const claim = this.store.get('SELECT id FROM claims WHERE event_id=? AND user_id=?', event.id, actor.userId);
+    if (!claim) fail('이 이벤트의 당첨자만 상품을 수령할 수 있어요.');
+    return claim.id;
   }
   async startClaim(guildId, actor, claimId) {
     this.guard();
     const { claim, event } = this.claim(claimId, guildId);
     if (claim.user_id !== actor.userId) fail('당첨자 본인만 수령할 수 있어요.');
-    if (claim.status !== 'CLAIMABLE' || claim.claim_deadline <= this.now()) fail('수령 가능 시간이 지났거나 이미 진행 중인 당첨 건이에요. 내 당첨 버튼으로 확인해주세요.');
+    const now=this.now();
+    this.requireClaimUnexpired(claim,now);
+    if (claim.status!=='CLAIMABLE') fail('이미 처리 중이거나 수령할 수 없는 당첨이에요. 내 당첨에서 상태를 확인해주세요.');
     if (!this.eligibility(event, actor)) fail('현재 참여 자격을 충족하지 못해 수령할 수 없어요.');
     if (event.proof_required) {
-      this.store.run("UPDATE claims SET status='SUBMITTING',submit_deadline=? WHERE id=? AND status='CLAIMABLE'", this.now() + PROOF_MS, claimId);
-      this.store.audit(event.id, claimId, 'PROOF_STARTED', actor.userId, this.now());
+      this.store.tx(()=>{
+        this.store.run("UPDATE claims SET status='SUBMITTING',submit_deadline=? WHERE id=? AND status='CLAIMABLE'", now+PROOF_MS, claimId);
+        this.store.audit(event.id, claimId, 'PROOF_STARTED', actor.userId, now);
+        this.store.queue('winnerUpdate',claimId,now,':claim');
+      });
       return 'SUBMITTING';
     }
-    this.store.run("UPDATE claims SET status='READY' WHERE id=? AND status='CLAIMABLE'", claimId);
+    this.store.tx(()=>{
+      this.store.run("UPDATE claims SET status='READY' WHERE id=? AND status='CLAIMABLE'", claimId);
+      this.store.queue('winnerUpdate',claimId,now,':claim');
+    });
     await this.deliver(claimId);
     return this.store.claim(claimId).status;
   }
@@ -563,6 +594,7 @@ export class Engine {
         this.vault.seal(content, `proof:${claimId}:${version}`), version, claimId);
       this.store.queue('proof', claimId, this.now(), `:host:${version}`);
       this.store.audit(event.id, claimId, 'PROOF_SUBMITTED', actor.userId, this.now());
+      this.store.queue('winnerUpdate',claimId,this.now(),`:proof:${version}`);
     });
   }
   proofReviewer(guildId,actor,claimId) {
@@ -596,6 +628,7 @@ export class Engine {
         this.store.queue('denied', claimId, this.now());
       }
       this.store.audit(event.id, claimId, `PROOF_${action.toUpperCase()}`, actor.userId, this.now());
+      this.store.queue('winnerUpdate',claimId,this.now(),`:review:${version}`);
     });
     if (action === 'approve') await this.deliver(claimId);
     if (action === 'deny') await this.fillVacancies(event.id);
@@ -608,21 +641,35 @@ export class Engine {
     await this.deliver(claimId);
     return this.store.claim(claimId).status;
   }
+  recordDeliveryIssue(claim,code,now) {
+    this.store.audit(claim.event_id,claim.id,`DM:${code}`,null,now);
+    if(!this.store.deliveryNotice(claim.id))this.store.queue('deliveryIssue',claim.id,now);
+    else this.store.queue('deliveryEdit',claim.id,now,`:${this.store.deliveryErrors(claim.id).latest}`);
+  }
+  failDelivery(claim,expected,status,code) {
+    this.guard();
+    const now=this.now();
+    this.store.tx(()=>{
+      if(!this.store.run('UPDATE claims SET status=?,last_error=? WHERE id=? AND status=?',status,code,claim.id,expected).changes)return;
+      this.recordDeliveryIssue(claim,code,now);
+      this.store.queue('winnerUpdate',claim.id,now,`:failed:${now}`);
+    });
+  }
   async deliver(claimId) {
     this.guard();
     const acquired = this.store.run("UPDATE claims SET status='PREPARING' WHERE id=? AND status IN ('READY','DELIVERY_FAILED')", claimId);
     if (!acquired.changes) return;
     let claim = this.store.claim(claimId);
     const event = this.store.event(claim.event_id);
+    if(claim.last_error)this.store.audit(claim.event_id,claim.id,'DM_RETRY',claim.user_id,this.now());
     let channelId, content;
     try {
       channelId = await this.transport.prepareDM(claim.user_id);
       this.guard();
       const prize = this.store.get('SELECT secret FROM prizes WHERE event_id=? AND slot=?', claim.event_id, claim.slot);
       content = this.vault.open(prize.secret, `prize:${claim.event_id}:${claim.slot}`);
-    } catch {
-      this.store.run("UPDATE claims SET status='DELIVERY_FAILED',last_error='PREPARE_FAILED' WHERE id=? AND status='PREPARING'", claimId);
-      this.store.queue('deliveryIssue', claimId, this.now(), `:prepare:${this.now()}`);
+    } catch(error) {
+      this.failDelivery(claim,'PREPARING','DELIVERY_FAILED',channelId?'PRIZE_PREPARE_FAILED':dmErrorCode(error,'PREPARE_FAILED'));
       return;
     }
     this.store.run("UPDATE claims SET status='SENDING',dm_channel_id=?,send_started=?,last_error=NULL WHERE id=? AND status='PREPARING'", channelId, this.now(), claimId);
@@ -632,8 +679,7 @@ export class Engine {
     catch (error) {
       this.guard();
       const status = error.definite ? 'DELIVERY_FAILED' : 'DELIVERY_UNKNOWN';
-      this.store.run('UPDATE claims SET status=?,last_error=? WHERE id=? AND status=\'SENDING\'', status, error.definite ? 'DISCORD_REJECTED' : 'RESULT_UNKNOWN', claimId);
-      this.store.queue('deliveryIssue', claimId, this.now(), `:${claim.send_started}`);
+      this.failDelivery(claim,'SENDING',status,dmErrorCode(error,error.definite?'DISCORD_REJECTED':'RESULT_UNKNOWN'));
       return;
     }
     this.guard();
@@ -648,11 +694,14 @@ export class Engine {
       // A product 1 name chosen as "수령 후 공개" is now public, so an automatic title shows it.
       if(claim.slot===1)this.refreshTitle(claim.event_id);
       this.store.audit(claim.event_id, claimId, 'DELIVERED', claim.user_id, this.now());
-      this.store.queue('received', claimId, this.now());
+      // Persist the last receipt together with completion, even if several sends finish in one tick.
+      const final=this.completeIfSettled(claim.event_id);
+      this.store.queue(final?'receivedFinal':'received', claimId, this.now());
+      if(this.store.deliveryNotice(claimId))this.store.queue('deliveryEdit',claimId,this.now(),':resolved');
+      this.store.queue('winnerUpdate',claimId,this.now(),':delivered');
       this.store.queue('hostReceived',claimId,this.now());
     });
     this.markDirty(claim.event_id);
-    this.closeIfDone(claim.event_id);
   }
   async reconcile(guildId, actor, claimId) {
     this.guard();
@@ -667,7 +716,7 @@ export class Engine {
   expireClaim(claimId, manual = false, actorId = null) {
     this.guard();
     const claim = this.store.claim(claimId);
-    if (!claim || !['ANNOUNCING', 'CLAIMABLE', 'SUBMITTING', 'UPLOADING', 'REVIEW'].includes(claim.status)) fail('리롤할 수 없는 상태예요.');
+    if (!claim || !['ANNOUNCING', 'CLAIMABLE', 'SUBMITTING', 'UPLOADING', 'REVIEW'].includes(claim.status)) fail('재추첨할 수 없는 상태예요.');
     this.store.tx(() => {
       this.store.run("UPDATE claims SET status='EXPIRED',proof=NULL,feedback=NULL,submit_deadline=NULL,upload_until=NULL,upload_token=NULL WHERE id=?", claimId);
       this.store.run("UPDATE prizes SET status='AVAILABLE' WHERE event_id=? AND slot=?", claim.event_id, claim.slot);
@@ -702,6 +751,9 @@ export class Engine {
     if (this.store.get("SELECT id FROM claims WHERE event_id=? AND status IN ('PREPARING','SENDING','DELIVERY_UNKNOWN')", eventId)) fail('상품 전송 중이거나 결과 확인이 필요해 지금은 취소할 수 없어요.');
     this.store.tx(() => {
       this.store.run("UPDATE events SET status='CANCELLED' WHERE id=?", eventId);
+      for(const claim of this.store.all(`SELECT c.id FROM claims c WHERE c.event_id=? AND (${activeClaim} OR EXISTS
+        (SELECT 1 FROM prizes p WHERE p.event_id=c.event_id AND p.slot=c.slot AND p.status='AVAILABLE'))`,eventId))
+        this.store.queue('winnerUpdate',claim.id,this.now(),':cancelled');
       this.store.run(`UPDATE claims SET status='DENIED',proof=NULL,feedback=NULL,upload_until=NULL,upload_token=NULL WHERE event_id=? AND ${activeClaim}`, eventId);
       this.store.run("UPDATE prizes SET status='EXHAUSTED',secret=NULL WHERE event_id=? AND status IN ('ASSIGNED','AVAILABLE')", eventId);
       this.store.audit(eventId, null, forced?'FORCE_ENDED':'CANCELLED', actor.userId, this.now());
@@ -739,9 +791,9 @@ export class Engine {
   }
   lookup(guildId,actor,query) {
     this.guard();const raw=query.trim();
-    const match=/^(?:giveaway-delivery:)?([a-f0-9]{16})$/.exec(raw);
-    if(!match)fail('이벤트·당첨 번호 또는 giveaway-delivery:번호를 입력해주세요.');
-    const key=match[1],claim=this.store.claim(key);
+    const match=/^(?:(giveaway-delivery|job:winner(?:List|Ping)?):)?([a-f0-9]{16})$/.exec(raw);
+    if(!match)fail('이벤트 번호, 당첨 번호 또는 메시지의 job 식별자를 입력해주세요.');
+    const [,kind,key]=match,claim=kind==='job:winnerList'?null:this.store.claim(key);
     if(claim) {
       const event=this.event(claim.event_id,guildId);
       if(actor.userId!==claim.user_id&&actor.userId!==event.owner_id&&!this.manager(guildId,actor))fail('본인과 관련된 기록만 조회할 수 있어요.');
@@ -749,13 +801,17 @@ export class Engine {
     }
     return {event:this.visibleEvent(guildId,actor,key),claim:null,audit:[]};
   }
+  completeIfSettled(eventId) {
+    return this.store.run(`UPDATE events SET status='COMPLETED' WHERE id=? AND status='DRAWN'
+      AND NOT EXISTS (SELECT 1 FROM prizes WHERE event_id=? AND status IN ('AVAILABLE','ASSIGNED'))`,eventId,eventId).changes>0;
+  }
   closeIfDone(eventId) {
-    const event = this.store.event(eventId);
-    if (event?.status !== 'DRAWN') return;
-    if (this.store.get("SELECT slot FROM prizes WHERE event_id=? AND status IN ('AVAILABLE','ASSIGNED') LIMIT 1", eventId)) return;
-    this.store.run("UPDATE events SET status='COMPLETED' WHERE id=?", eventId);
-    this.store.queue('closed', eventId, this.now());
-    this.markDirty(eventId);
+    const closed=this.store.tx(()=>{
+      if(!this.completeIfSettled(eventId))return false;
+      this.store.queue('closed', eventId, this.now());
+      return true;
+    });
+    if(closed)this.markDirty(eventId);
   }
   recover() {
     this.guard();
@@ -763,12 +819,24 @@ export class Engine {
     this.expireDrafts();
     this.store.run("UPDATE prizes SET secret=NULL WHERE event_id IN (SELECT id FROM events WHERE status IN ('REJECTED','CANCELLED','COMPLETED'))");
     this.store.run("UPDATE prizes SET secret=NULL WHERE status IN ('EXHAUSTED','RETURNED','DELIVERED')");
-    this.store.run("UPDATE claims SET status='DELIVERY_FAILED',last_error='RESTART_BEFORE_SEND' WHERE status='PREPARING'");
-    this.store.run("UPDATE claims SET status='SUBMITTING',upload_until=NULL,upload_token=NULL WHERE status='UPLOADING'");
-    this.store.run("UPDATE claims SET status='DELIVERY_UNKNOWN',last_error='RESTART_DURING_SEND' WHERE status='SENDING'");
+    this.store.tx(()=>{
+      const interrupted=this.store.all("SELECT id FROM claims WHERE status IN ('PREPARING','UPLOADING','SENDING')");
+      this.store.run("UPDATE claims SET status='DELIVERY_FAILED',last_error='RESTART_BEFORE_SEND' WHERE status='PREPARING'");
+      this.store.run("UPDATE claims SET status='SUBMITTING',upload_until=NULL,upload_token=NULL WHERE status='UPLOADING'");
+      this.store.run("UPDATE claims SET status='DELIVERY_UNKNOWN',last_error='RESTART_DURING_SEND' WHERE status='SENDING'");
+      const now=this.now();
+      for(const claim of interrupted){
+        const current=this.store.claim(claim.id);
+        if(current.status!=='SUBMITTING')this.recordDeliveryIssue(current,current.last_error,now);
+        this.store.queue('winnerUpdate',claim.id,now,`:recovered:${now}`);
+      }
+    });
     this.store.run("UPDATE jobs SET status='UNKNOWN' WHERE status='SENDING'");
-    // Also correct still-open notices posted before deadline updates were introduced.
-    for(const claim of this.store.all("SELECT c.id FROM claims c JOIN jobs j ON j.ref_id=c.id WHERE c.status='CLAIMABLE' AND j.kind='winner' AND j.status='DONE' AND j.channel_id IS NOT NULL AND j.message_id IS NOT NULL"))this.store.queue('winnerDeadline',claim.id,this.now());
+    // Refresh still-open notices once per layout revision without sending another announcement.
+    for(const claim of this.store.all("SELECT c.id,c.status FROM claims c JOIN jobs j ON j.ref_id=c.id WHERE c.status NOT IN ('DELIVERED','EXPIRED','DENIED') AND j.kind='winner' AND j.status='DONE' AND j.channel_id IS NOT NULL AND j.message_id IS NOT NULL")) {
+      if(claim.status==='CLAIMABLE')this.store.queue('winnerDeadline',claim.id,this.now());
+      this.store.queue('winnerUpdate',claim.id,this.now(),':layout-v2');
+    }
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='REVIEW' AND proof IS NOT NULL"))this.store.queue('proof',claim.id,this.now(),`:host:${claim.proof_version}`);
     for(const claim of this.store.all("SELECT id,proof_version FROM claims WHERE status='SUBMITTING' AND feedback IS NOT NULL"))this.store.queue('rework',claim.id,this.now(),`:dm:${claim.proof_version}`);
     for (const row of this.store.all('SELECT id FROM events WHERE public_message_id IS NOT NULL')) this.markDirty(row.id);
@@ -796,13 +864,13 @@ export class Engine {
   }
   // Gateway delivery or an interaction on the original can confirm an uncertain send.
   confirmPosted(guildId,kind,refId,message) {
-    if(!['start','startAlert','winner'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
+    if(!['start','startAlert','winner','winnerList','winnerPing'].includes(kind)||!/^\d{15,22}$/.test(message?.id||'')||!/^\d{15,22}$/.test(message?.channelId||''))return false;
     const job=this.store.get("SELECT * FROM jobs WHERE id=? AND kind=? AND status IN ('SENDING','UNKNOWN')",`${kind}:${refId}`,kind);
     if(!job||job.channel_id!==message.channelId)return false;
     this.guard();
-    if(kind==='winner'){
+    if(kind==='winner'||kind==='winnerPing'){
       const claim=this.store.claim(refId),event=claim&&this.store.event(claim.event_id);
-      if(event?.guild_id!==guildId||claim.status!=='ANNOUNCING')return false;
+      if(event?.guild_id!==guildId)return false;
     }else{
       const event=this.store.event(refId);
       if(event?.guild_id!==guildId||(kind==='start'&&event.status!=='STARTING'))return false;
@@ -814,6 +882,7 @@ export class Engine {
     this.store.tx(() => {
       const finished=this.store.run("UPDATE jobs SET status='DONE',message_id=?,channel_id=?,error_code=NULL WHERE id=? AND status<>'DONE'", message.id, message.channelId, job.id);
       if(!finished.changes)return;
+      if(job.kind==='deliveryIssue'&&job.status==='UNKNOWN')this.store.queue('deliveryEdit',job.ref_id,this.now(),':recovered');
       if (job.kind === 'start') {
         const event = this.store.event(job.ref_id);
         this.store.run('UPDATE events SET public_message_id=? WHERE id=?', message.id, event.id);
@@ -835,19 +904,43 @@ export class Engine {
         this.markDirty(job.ref_id);
       }
       if(['application','start','bump'].includes(job.kind))this.queueApplicationUpdate(job.ref_id);
+      if (job.kind === 'winnerPing') {
+        const members = this.store.winnerPingClaims(job.ref_id);
+        const event = this.store.event(this.store.claim(job.ref_id).event_id);
+        const now = this.now();
+        this.store.run(`UPDATE jobs SET status='DONE',message_id=?,channel_id=?
+          WHERE id LIKE ? AND status='GROUPED'`, message.id, message.channelId, `${job.id}:%`);
+        for (const member of members) {
+          this.store.run("UPDATE claims SET status='CLAIMABLE',claim_deadline=? WHERE id=? AND status='ANNOUNCING'",
+            now + event.claim_ms, member.id);
+        }
+        this.store.queue('winnerDeadline',job.ref_id,now);
+        this.store.queue('pingDeadline',job.ref_id,now);
+      }
       if (job.kind === 'winner') {
         const claim = this.store.claim(job.ref_id);
         const event = this.store.event(claim.event_id);
         const now=this.now();
         const opened=this.store.run("UPDATE claims SET status='CLAIMABLE',claim_deadline=? WHERE id=? AND status='ANNOUNCING'", now + event.claim_ms, claim.id);
         if(opened.changes)this.store.queue('winnerDeadline',claim.id,now);
+        else this.store.queue('winnerUpdate',claim.id,now,':posted');
+      }
+      if (job.kind === 'winnerList') {
+        const event = this.store.event(job.ref_id);
+        const now = this.now();
+        this.store.run(`UPDATE claims SET status='CLAIMABLE',claim_deadline=?
+          WHERE event_id=? AND status='ANNOUNCING' AND id NOT IN (SELECT ref_id FROM jobs WHERE kind='winnerPing')`,
+        now + event.claim_ms, event.id);
+        const claim = this.store.get('SELECT id FROM claims WHERE event_id=? LIMIT 1', event.id);
+        if (claim) this.store.queue('winnerUpdate', claim.id, now, ':list-posted');
       }
     });
   }
   async processJobs() {
+    const editedWinners=new Set();
     for (const job of this.store.all("SELECT * FROM jobs WHERE status IN ('PENDING','UNKNOWN') AND next_at<=? ORDER BY created_at,id LIMIT 25", this.now())) {
       this.guard();
-      const claim = ['winner','winnerDeadline','proof','rework','denied','expired','received','deliveryIssue','hostReceived'].includes(job.kind) ? this.store.claim(job.ref_id) : null;
+      const claim = winnerEditKinds.has(job.kind)||['winner','winnerPing','pingDeadline','proof','rework','denied','received','receivedFinal','deliveryIssue','deliveryEdit','hostReceived'].includes(job.kind) ? this.store.claim(job.ref_id) : null;
       const event = this.store.event(claim?.event_id || job.ref_id);
       if (!event) continue;
       if(job.kind==='startAlert') {
@@ -863,10 +956,36 @@ export class Engine {
       if(job.kind==='closed'&&!event.public_message_id){
         this.store.run("UPDATE jobs SET status='DONE',error_code='UNPUBLISHED_EVENT' WHERE id=?",job.id);continue;
       }
-      if(['applicationUpdate','retireEvent','winnerDeadline'].includes(job.kind)) {
+      if(job.kind==='deliveryIssue'&&job.status==='PENDING'&&claim.status==='DELIVERED'){
+        this.store.run("UPDATE jobs SET status='DONE',error_code='RESOLVED' WHERE id=?",job.id);
+        continue;
+      }
+      if(winnerEditKinds.has(job.kind)||['applicationUpdate','retireEvent','pingDeadline','deliveryEdit'].includes(job.kind)) {
         try {
-          if(job.kind==='applicationUpdate')await this.transport.updateApplication(event);
-          else if(job.kind==='winnerDeadline')await this.transport.updateWinnerDeadline(claim);
+          if(job.kind==='deliveryEdit'){
+            const notice=this.store.deliveryNotice(claim.id);
+            if(notice?.message_id)await this.transport.updateDeliveryIssue(notice,event,claim);
+          }else if(winnerEditKinds.has(job.kind)){
+            const grouped = this.store.winnerList(event.id);
+            const key = grouped?.id || claim.id;
+            // Each edit reads the latest state, so one edit handles the jobs in this batch.
+            if(!editedWinners.has(key)){
+              if (grouped) await this.transport.updateWinnerList(event, grouped);
+              else await this.transport.updateWinnerNotice(claim);
+              editedWinners.add(key);
+            }
+            if(grouped&&job.kind!=='winnerDeadline'){
+              const ping=this.store.get("SELECT id FROM jobs WHERE kind='winnerPing' AND ref_id=? AND status='DONE'",claim.id);
+              if(ping){
+                const first=ping.id.split(':')[1];
+                if(!editedWinners.has(`ping:${first}`)){
+                  await this.transport.updatePingDeadline(this.store.claim(first),this.now());
+                  editedWinners.add(`ping:${first}`);
+                }
+              }
+            }
+          }else if(job.kind==='pingDeadline')await this.transport.updatePingDeadline(claim,this.now());
+          else if(job.kind==='applicationUpdate')await this.transport.updateApplication(event);
           else await this.transport.retireEvent(job,event);
           this.guard();this.store.run("UPDATE jobs SET status='DONE',error_code=NULL WHERE id=?",job.id);
         } catch(error) {
@@ -881,10 +1000,15 @@ export class Engine {
       if ((job.kind === 'application' && event.status !== 'PENDING'&&job.status!=='UNKNOWN') ||
         (job.kind==='bump'&&job.status!=='UNKNOWN'&&(event.status!=='RUNNING'||event.ends_at<=this.now())) ||
         (job.kind === 'start' && event.status !== 'STARTING' && job.status!=='UNKNOWN') ||
-        (job.kind === 'winner' && claim.status !== 'ANNOUNCING') ||
+        (job.kind==='winner' && claim.status !== 'ANNOUNCING' && job.status!=='UNKNOWN') ||
+        (job.kind === 'winnerList' && event.status === 'CANCELLED' && job.status!=='UNKNOWN') ||
         (job.kind === 'proof' && (claim.status !== 'REVIEW' || !job.id.includes(':host:') || !job.id.endsWith(`:${claim.proof_version}`))) ||
         (job.kind === 'rework' && (claim.status !== 'SUBMITTING' || !job.id.includes(':dm:') || !job.id.endsWith(`:${claim.proof_version}`)))) {
         this.store.run("UPDATE jobs SET status='DONE' WHERE id=?", job.id);
+        continue;
+      }
+      if (job.kind === 'winnerPing' && !this.store.winnerList(event.id)?.message_id) {
+        this.store.run('UPDATE jobs SET next_at=? WHERE id=?', this.now() + 5000, job.id);
         continue;
       }
       try {
@@ -911,7 +1035,12 @@ export class Engine {
       } catch (error) {
         this.guard();
         const skippedNotice=error.code==='NOTICE_DISABLED'&&(HOST_NOTICE_KINDS.has(job.kind)||job.kind==='startAlert');
-        if(skippedNotice||(job.kind==='startAlert'&&error.code==='EVENT_ENDED')) {
+        if(job.kind==='winnerPing'&&error.code==='WINNER_ENDED'){
+          this.store.run("UPDATE jobs SET status='DONE',error_code='WINNER_ENDED' WHERE id=? OR (id LIKE ? AND status='GROUPED')",job.id,`${job.id}:%`);
+          continue;
+        }
+        if(skippedNotice||(job.kind==='startAlert'&&error.code==='EVENT_ENDED')||
+          (['winnerList','winnerPing'].includes(job.kind)&&error.code==='WINNER_ENDED')) {
           this.store.run("UPDATE jobs SET status='DONE',error_code=? WHERE id=?",error.code,job.id);continue;
         }
         // A click on the posted message may have finished this job meanwhile (confirmPosted); keep it DONE.

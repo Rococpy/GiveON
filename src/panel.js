@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 
 export const entryPanel = guildId => ({
-  content:'## GiveON · 이벤트 센터\n이벤트 신청부터 참여·수령까지 한 곳에서 진행하세요.\n\n**새 이벤트 열기** → 이벤트 신청\n**이어서 진행하기** → 내 신청 · 내 당첨',
+  content:'## GiveON · 이벤트 센터\n이벤트를 신청하거나 신청·당첨 상태를 확인하세요.',
   embeds:[],
   components: [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('ui:create').setLabel('이벤트 신청').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('ui:create').setLabel('이벤트 신청').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('ui:mine:0').setLabel('내 신청').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('ui:wins:0').setLabel('내 당첨').setStyle(ButtonStyle.Secondary),
+  ),new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('ui:help').setLabel('이용 안내').setStyle(ButtonStyle.Secondary),
   )], allowedMentions: { parse: [] },
 });

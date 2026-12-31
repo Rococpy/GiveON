@@ -28,8 +28,8 @@ test('공개 카드·상품 목록·당첨 안내는 비공개 이름을 숨기�
   const list=productsView(f.engine,GUILD,actor(99),eid);assert.doesNotMatch(list.content,/PRIVATE-키보드/);assert.match(productsView(f.engine,GUILD,MANAGER,eid).content,/비공개\(PRIVATE-키보드\)/);
   f.advance(60001);await f.engine.tick();const claim=f.claims(eid).find(c=>c.slot===2),winner=f.members.get(claim.user_id);
   await transport.sendNotification({id:`winner:${claim.id}`,kind:'winner'},f.store.event(eid),claim);assert.doesNotMatch(JSON.stringify(sent.at(-1)),/PRIVATE-키보드/);
-  await transport.sendPrize('dm',f.store.event(eid),claim,content('CONTACT'));assert.match(sent.at(-1).embeds[0].toJSON().title,/2번 PRIVATE-키보드/);
-  assert.match(claimView(f.engine,GUILD,winner,claim.id).content,/2번 상품: \*\*PRIVATE-키보드/);assert.match(new ModerationFlow(f.engine,f.transport).lookup(GUILD,winner,claim.id).content,/PRIVATE-키보드/);
+  await transport.sendPrize('dm',f.store.event(eid),claim,content('CONTACT'));assert.match(sent.at(-1).embeds[0].toJSON().fields.find(field=>field.name==='이벤트 · 상품').value,/2번 PRIVATE-키보드/);
+  assert.match(claimView(f.engine,GUILD,winner,claim.id).content,/2번 상품\nPRIVATE-키보드/);assert.match(new ModerationFlow(f.engine,f.transport).lookup(GUILD,winner,claim.id).content,/PRIVATE-키보드/);
   await f.engine.startClaim(GUILD,winner,claim.id);assert.equal(f.store.get('SELECT secret FROM prizes WHERE event_id=? AND slot=2',eid).secret,null);assert.ok(f.store.get('SELECT name FROM prizes WHERE event_id=? AND slot=2',eid).name);
 });
 

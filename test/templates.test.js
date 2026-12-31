@@ -73,15 +73,15 @@ test('템플릿 변경은 재확인하게 하며 다시 선택해도 입력 시�
 
 test('직접 신청은 기본 정보→참여 설정→상품(입력창 하나)→최종 확인 4단계로 이어지고 중간 상태를 복구한다',async t=>{
   const f=setup(t),create=request(HOST,'form:create',{title:'순차 신청',description:'설명',duration:'60',claim:'30',winners:'2'},'modal');await f.handle(create);
-  const e=f.store.get('SELECT * FROM events WHERE owner_id=?',HOST.userId);assert.match(create.replies[0].content,/2\/4 · 참여 설정/);assert.match(create.replies[0].content,/수령 전 인증\*\* · 없음/);
+  const e=f.store.get('SELECT * FROM events WHERE owner_id=?',HOST.userId);assert.match(create.replies[0].content,/2\/4 · 참여 설정/);assert.match(create.replies[0].content,/수령 전 인증\*\*\n없음/);
   const proof=request(HOST,`form:proofsettings:${e.id}`,{instructions:'사진 제출'},'modal');await f.handle(proof);
   assert.match(proof.replies[0].content,/2\/4/);assert.match(proof.replies[0].content,/필요 · 사진 제출/);assert.ok(JSON.stringify(proof.replies[0].components).includes('인증 해제'));
-  const keep=request(HOST,`flow:step:${e.id}:items`);await f.handle(keep);assert.match(keep.replies[0].content,/3\/4 · 상품 등록 \(0\/2\)/);assert.equal(f.store.event(e.id).proof_required,1);
+  const keep=request(HOST,`flow:step:${e.id}:items`);await f.handle(keep);assert.match(keep.replies[0].content,/3\/4 · 상품 등록\*\*\n0\/2개 등록/);assert.equal(f.store.event(e.id).proof_required,1);
   const legacy=request(HOST,`flow:step:${e.id}:verification`);await f.handle(legacy);assert.match(legacy.replies[0].content,/2\/4/);
   const off=request(HOST,`flow:noproof:${e.id}`);await f.handle(off);assert.match(off.replies[0].content,/2\/4/);assert.equal(f.store.event(e.id).proof_required,0);
   const open=request(HOST,`flow:product:${e.id}:1`);await f.handle(open);const form=open.modal.toJSON();
   assert.deepEqual(form.components.map(c=>c.component.custom_id),['name','visibility','delivery','text','images']);
-  const one=request(HOST,`form:product:${e.id}:1`,{name:'상품 1',visibility:'public',delivery:'digital',text:'SECRET-ONE'},'modal');await f.handle(one);assert.match(one.replies[0].content,/2번 상품/);assert.match(one.replies[0].content,/\(1\/2\)/);
+  const one=request(HOST,`form:product:${e.id}:1`,{name:'상품 1',visibility:'public',delivery:'digital',text:'SECRET-ONE'},'modal');await f.handle(one);assert.match(one.replies[0].content,/2번 상품/);assert.match(one.replies[0].content,/1\/2개 등록/);
   const resumed=await new DraftFlow(f.engine,f.transport).view(GUILD,HOST,e.id);assert.match(resumed.content,/2번 상품/);
   const two=request(HOST,`form:product:${e.id}:2`,{name:'상품 2',visibility:'private',delivery:'digital',text:'SECRET-TWO'},'modal');await f.handle(two);assert.match(two.replies[0].content,/4\/4 · 최종 확인/);assert.equal(JSON.stringify(two.replies).includes('SECRET-'),false);
   const submit=request(HOST,`ui:submit:${e.id}`);await f.handle(submit);assert.equal(f.store.event(e.id).status,'PENDING');
@@ -91,7 +91,7 @@ test('상품 입력창은 내용이 비면 기존 내용을 유지하고, 상품
   const f=setup(t),create=request(HOST,'form:create',{title:'입력창',description:'설명',duration:'60',claim:'30',winners:'2'},'modal');await f.handle(create);
   const eid=f.store.get('SELECT id FROM events WHERE owner_id=?',HOST.userId).id,secret=slot=>f.store.get('SELECT secret FROM prizes WHERE event_id=? AND slot=?',eid,slot).secret;
   const nameOnly=request(HOST,`form:product:${eid}:1`,{name:'이름만',visibility:'public',delivery:'digital'},'modal');await f.handle(nameOnly);
-  assert.match(nameOnly.replies[0].content,/1번 상품: 이름만/);assert.match(nameOnly.replies[0].content,/아직 등록하지 않았어요/);assert.equal(secret(1),null);
+  assert.match(nameOnly.replies[0].content,/1번 상품 · 이름만/);assert.match(nameOnly.replies[0].content,/전달 메시지 또는 이미지 필요/);assert.equal(secret(1),null);
   const filled=request(HOST,`form:product:${eid}:1`,{name:'이름만',visibility:'public',delivery:'digital',text:'SECRET-ONE'},'modal');await f.handle(filled);assert.match(filled.replies[0].content,/2번 상품/);
   const sealed=Buffer.from(secret(1));
   const rename=request(HOST,`form:product:${eid}:1`,{name:'바뀐 이름',visibility:'public',delivery:'digital'},'modal');await f.handle(rename);
@@ -114,7 +114,7 @@ test('템플릿 선택 화면은 사용 중인 목록만 노출하며 선택 후
   const modal=choose.modal.toJSON();assert.equal(modal.custom_id,`form:templatecreate:${tid}`);assert.equal(modal.components.length,4);
   const fields=modal.components.filter(c=>c.type===18).map(c=>c.component.custom_id);assert.deepEqual(fields,['duration','claim','winners']);
   const create=request(HOST,`form:templatecreate:${tid}`,{title:'템플릿 상품',duration:'123',claim:'15',winners:'1'},'modal');await f.handle(create);
-  assert.match(create.replies[0].content,/2\/3 · 상품 등록/);assert.equal(modal.title,'1/3 · 이벤트 기본 정보');const made=f.store.get('SELECT duration_ms,title,title_auto FROM events WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT 1',HOST.userId);assert.equal(made.duration_ms,123*60000);assert.equal(made.title,'새 이벤트 (상품 등록 전)');assert.equal(made.title_auto,1);
+  assert.match(create.replies[0].content,/2\/3 · 상품 등록/);assert.equal(modal.title,'1/3 · 기본 정보');const made=f.store.get('SELECT duration_ms,title,title_auto FROM events WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT 1',HOST.userId);assert.equal(made.duration_ms,123*60000);assert.equal(made.title,'새 이벤트 (상품 등록 전)');assert.equal(made.title_auto,1);
 });
 
 test('설정은 채널 두 개와 역할 종류·목록을 한 화면에서 고른다',async t=>{
@@ -134,4 +134,45 @@ test('임베드가 없는 안내를 제공하고 템플릿 관리에서도 반�
   const f=setup(t),tid=template(f),panel=entryPanel(GUILD);assert.deepEqual(panel.embeds,[]);assert.ok(panel.content.startsWith('## GiveON'));
   const view=await f.flow.templateView(GUILD,MANAGER,tid),menus=view.components.slice(0,2).map(r=>r.toJSON().components[0]);
   assert.deepEqual(menus[0].options.map(o=>o.value),[ALLOW_ROLE]);assert.deepEqual(menus[1].options.map(o=>o.value),[DENY_ROLE]);
+});
+
+test('최종 확인의 수정 메뉴는 기존 단계·권한을 유지하고 이미지 오류 시 신청 요약을 남긴다',async t=>{
+  const { StatsCards }=await import('../src/stats-card.js');
+  const f=setup(t),cards=new StatsCards();t.after(()=>cards.close());f.transport.stats=cards;
+  const id=await f.event({start:false});
+  const select=(target,user=HOST)=>request(user,`flow:reviewedit:${id}`,{values:[target]},'select');
+  const open=async()=>{const i=request(HOST,`flow:step:${id}:review`);await f.handle(i);return i.replies[0];};
+  const view=await open(),rows=view.components.map(row=>row.toJSON().components);
+  assert.deepEqual(rows[0].map(c=>[c.label,c.style]),[['승인 요청',3]]);
+  assert.deepEqual(rows[1][0].options.map(o=>o.value),['details','items','notes','template','conditions']);
+  assert.equal(view.embeds[0].toJSON().image.url,'attachment://'+view.files[0].name);
+  assert.match(view.files[0].description,/등록 상품 1개/);assert.doesNotMatch(view.files[0].description,/참여 인원/);
+  assert.equal(cards.snapshot().renders,1);await open();assert.equal(cards.snapshot().hits,1);
+  const details=select('details');await f.handle(details);assert.equal(details.modal.toJSON().custom_id,`form:details:${id}`);assert.equal(details.deferred,undefined);
+  for(const [action,label] of [['items','상품 등록'],['template','이벤트 신청'],['conditions','참여 설정']]){
+    const i=select(action);await f.handle(i);assert.ok(i.replies[0].content.includes(label));
+  }
+  const forbidden=select('details',MANAGER);await f.handle(forbidden);assert.equal(forbidden.modal,undefined);assert.match(forbidden.replies[0].content,/본인의/);
+  const tid=template(f);f.engine.applyTemplate(GUILD,HOST,id,tid);
+  assert.deepEqual((await open()).components[1].toJSON().components[0].options.map(o=>o.value),['details','items','notes','template']);
+  const unchanged=select('conditions');await f.handle(unchanged);assert.match(unchanged.replies[0].content,/수정할 항목/);
+  const upload=request(HOST,`flow:step:${id}:review`);
+  let attempts=0;upload.editReply=async value=>{attempts++;if(value.files?.length)throw Object.assign(new Error('attachment rejected'),{status:413});upload.replies.push(value);};
+  await f.handle(upload);assert.equal(attempts,2);assert.equal(upload.replies[0].embeds[0].toJSON().image,undefined);
+  f.transport.stats={async render(){throw new Error('sharp unavailable');}};
+  const fallback=await open();assert.equal(fallback.files,undefined);assert.match(fallback.embeds[0].toJSON().fields[0].value,/등록 상품 1개/);
+  assert.equal(f.store.get('SELECT count(*) n FROM prizes WHERE event_id=? AND secret IS NOT NULL',id).n,1);
+});
+
+test('최종 확인에서 당첨 인원을 늘리면 미등록 상품으로 이동하고 줄이면 저장된 상품 위치를 보정한다',async t=>{
+  const f=setup(t),id=await f.event({start:false});
+  await f.flow.view(GUILD,HOST,id,'review');
+  const update=async winners=>{const i=request(HOST,`form:details:${id}`,{description:'공개 설명',duration:'10m',claim:'2',winners:String(winners)},'modal');await f.handle(i);return i.replies[0];};
+  assert.match((await update(2)).content,/2번 상품/);
+  assert.equal(f.store.get('SELECT slot FROM draft_steps WHERE event_id=?',id).slot,2);
+  const direct=request(HOST,`form:product:${id}:2`,{name:'직접 전달',delivery:'direct',visibility:'public'},'modal');
+  await f.handle(direct);assert.match(direct.replies[0].content,/4\/4 · 최종 확인/);
+  const reduced=await update(1);assert.match(reduced.content,/4\/4 · 최종 확인/);
+  assert.equal(f.store.get('SELECT slot FROM draft_steps WHERE event_id=?',id).slot,1);
+  assert.match(reduced.embeds[0].toJSON().fields[0].value,/등록 상품 1개/);
 });

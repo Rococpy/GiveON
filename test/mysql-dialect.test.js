@@ -7,6 +7,7 @@ test('MySQL 접두어는 DDL·외래키·중복 처리의 테이블만 바꾸고
   const options={prefix:'giveon_'};
   assert.match(mysqlSql(mysqlSchema[2],options),/CREATE TABLE IF NOT EXISTS giveon_events/);
   assert.match(mysqlSql(mysqlSchema[2],options),/REFERENCES giveon_guilds\(id\)/);
+  assert.match(mysqlSql(mysqlSchema[2],options),/description_extra VARCHAR\(600\) NOT NULL DEFAULT '',review_note VARCHAR\(500\) NOT NULL DEFAULT ''/);
   assert.equal(mysqlSql("UPDATE `events` SET description='events \\' guilds',title='prizes' WHERE id=? /* events */ -- claims",options),"UPDATE `giveon_events` SET description='events \\' guilds',title='prizes' WHERE id=? /* events */ -- claims");
   assert.equal(mysqlSql('INSERT OR IGNORE INTO entries(event_id,user_id) VALUES (?,?)',options),'INSERT INTO giveon_entries(event_id,user_id) VALUES (?,?) ON DUPLICATE KEY UPDATE event_id=giveon_entries.event_id');
 });

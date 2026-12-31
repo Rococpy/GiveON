@@ -1,19 +1,15 @@
 import { createHash } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,MediaGalleryBuilder,MediaGalleryItemBuilder,MessageFlags,PermissionFlagsBits } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, EmbedBuilder,ContainerBuilder,TextDisplayBuilder,SeparatorBuilder,escapeMarkdown,MediaGalleryBuilder,MediaGalleryItemBuilder,MessageFlags,PermissionFlagsBits,Routes } from 'discord.js';
 import { files } from './media.js';
 import { HOST_NOTICE_KINDS } from './engine.js';
-import { isDirect,deliverySummary,productInfo } from './delivery.js';
+import { isDirect,deliverySummary,productInfo,dmErrorText,dmSettingsHint } from './delivery.js';
 import { eventTimesText,formatMinutes } from './time-limits.js';
-import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary,editMentions } from './message-format.js';
+import { clip,eventColor,messageColors,roleConditions,roleConditionFields,productSummary,editMentions,publicDescription } from './message-format.js';
 import { StatsCards,statsText,statsFilename,isStatsAttachment } from './stats-card.js';
 
-export const statuses = {
-  DRAFT: '초안', PENDING: '승인 대기', STARTING: '시작 게시 대기', RUNNING: '참여 중', DRAWN: '추첨 완료·수령 진행',
-  COMPLETED: '마감', CANCELLED: '취소', REJECTED: '신청 거절', ANNOUNCING: '당첨 알림 대기',
-  CLAIMABLE: '수령 대기', SUBMITTING: '인증 제출 중', UPLOADING: '제출 파일 처리 중', REVIEW: '인증 검수 대기', READY: '자동 전달 대기',
-  PREPARING: '전달 준비 중', SENDING: '전달 중', DELIVERED: '수령 완료', EXPIRED: '기한 초과·리롤',
-  DENIED: '당첨 종료', DELIVERY_FAILED: 'DM 실패·재시도 가능', DELIVERY_UNKNOWN: '전송 결과 확인 필요',
-};
+import { statuses,deliveryStatus } from './presentation.js';
+export { statuses } from './presentation.js';
+
 export const time = ms => `<t:${Math.floor(ms / 1000)}:R>`;
 export const deadline = ms => {const stamp=Math.floor(ms/1000);return `<t:${stamp}:D> <t:${stamp}:T> (${time(ms)})`;};
 const button = (id, label, style = ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
@@ -61,6 +57,17 @@ function messageAttachments(message){
 }
 const profileButton = (userId,label) => new ButtonBuilder().setLabel(label).setStyle(ButtonStyle.Link).setURL(`https://discord.com/users/${userId}`);
 const nonce = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
+const winnerMarker=claimId=>`job:winner:${claimId}`;
+function identifiesWinnerCard(message,kind,ref){
+  const marker=`job:${kind}:${ref}`,customId=`${kind==='winner'?'claim':'claimlist'}:${ref}`;
+  if(kind==='winner'&&message.embeds?.some(embed=>embed.footer?.text===marker))return true;
+  return (message.components||[]).some(component=>{
+    const card=component.toJSON?.()??component;
+    return card.type===ComponentType.Container
+      &&card.components.some(child=>child.type===ComponentType.TextDisplay&&child.content===`-# ${marker}`)
+      &&card.components.some(child=>child.type===ComponentType.ActionRow&&child.components.some(button=>button.custom_id===customId));
+  });
+}
 const startAlertLink = (guildId,channelId,messageId) => `[이벤트 보기](<https://discord.com/channels/${guildId}/${channelId}/${messageId}>)`;
 
 // A role-only alert has no visible identifier, so confirm it from its Gateway nonce.
@@ -73,6 +80,8 @@ export function confirmPublicNotice(engine,guildId,botId,message) {
     const job=jobs.find(candidate=>nonce(candidate.id)===messageNonce);
     if(job)return engine.confirmPosted(guildId,'startAlert',job.ref_id,message);
   }
+  const replacement=/\n-# job:winnerPing:([a-f0-9]{16})$/.exec(message.content||'');
+  if(replacement)return engine.confirmPosted(guildId,'winnerPing',replacement[1],message);
   for(const component of message.components||[]){
     const root=component.toJSON?.()??component;
     const rows=root.type===ComponentType.Container?root.components:[root];
@@ -80,11 +89,12 @@ export function confirmPublicNotice(engine,guildId,botId,message) {
       if(row.type!==ComponentType.ActionRow)continue;
       const ids=row.components.map(button=>button.custom_id);
       for(const id of ids){
-        const match=/^(join|claim):([a-f0-9]{16})$/.exec(id);
+        const match=/^(join|claim|claimlist):([a-f0-9]{16})$/.exec(id);
         if(!match)continue;
         const [,action,ref]=match;
         if(action==='join'&&ids.includes(`leave:${ref}`))return engine.confirmPosted(guildId,'start',ref,message);
-        if(action==='claim'&&message.embeds?.some(embed=>embed.footer?.text===`job:winner:${ref}`))return engine.confirmPosted(guildId,'winner',ref,message);
+        const kind=action==='claim'?'winner':'winnerList';
+        if(action!=='join'&&identifiesWinnerCard(message,kind,ref))return engine.confirmPosted(guildId,kind,ref,message);
       }
     }
   }
@@ -127,7 +137,7 @@ export class DiscordTransport {
   }
   eventEmbed(event,{revealPrivate=false}={}) {
     const entries = this.store.get('SELECT count(*) n FROM entries WHERE event_id=?', event.id).n;
-    const embed = new EmbedBuilder().setColor(eventColor(event.status)).setTitle(event.title).setDescription(`**${this.eventStatus(event)}**\n\n${event.description}`)
+    const embed = new EmbedBuilder().setColor(eventColor(event.status)).setTitle(event.title).setDescription(`**${this.eventStatus(event)}**\n\n${publicDescription(event)}`)
       .addFields(
         { name: '주최자', value: `<@${event.owner_id}>`, inline: true },
         { name: '당첨 인원 / 참여자', value: `${event.winner_count}명 / ${entries}명`, inline: true },
@@ -147,27 +157,34 @@ export class DiscordTransport {
     const configured=JSON.parse(this.store.get('SELECT mention_roles FROM guilds WHERE id=?',event.guild_id)?.mention_roles||'[]');
     const alertRoles=new Set([...notificationRoles,...configured].map(id=>`<@&${id}>`));
     const mentions=notificationRoles.map(id=>`<@&${id}>`).join(' '),conditions=roleConditions(event);
-    const state=event.status==='RUNNING'?'참여 진행 중':event.status==='DRAWN'?'당첨 결과 · 수령 진행':this.eventStatus(event);
-    const header=`## ${event.title}\n-# ${state} · 주최자 <@${event.owner_id}>`;
+    const header=`## ${event.title}\n-# ${this.eventStatus(event)} · 주최자 <@${event.owner_id}>`;
     const details=statsText(stats,this.stats.design);
-    const closes=event.ends_at?deadline(event.ends_at):event.status==='RUNNING'?`게시 후 ${formatMinutes(event.duration_ms/60_000)}`:'';
-    const closing=closes?`**참여 마감** · ${closes}`:'';
+    const closes=event.status==='STARTING'?'게시가 확인되면 시작해요.':event.ends_at?deadline(event.ends_at):event.status==='RUNNING'?`게시 후 ${formatMinutes(event.duration_ms/60_000)}`:'';
+    const closing=closes?`**${event.status==='STARTING'?'참여 시작':'참여 마감'}** · ${closes}`:'';
     const products=`### 상품 (${event.winner_count}개)\n${productSummary(this.store,this.vault,event)}`;
     const guidance=[conditions?`**참여 조건**\n${conditions}`:'',event.proof_required?`**수령 전 인증 · 제출 기한 5분**\n${event.proof_instructions}`:'',deliverySummary(this.store,event.id).directSlots.length?'실물 상품은 주최자와 개인 DM으로 연락해주세요. 주소는 봇에 제출하지 마세요.':''].filter(Boolean).join('\n\n');
     const footer=`-# 이벤트 ID: ${event.id}`;
     // 알림 역할·재게시 식별자까지 포함해 Components V2의 텍스트 한도 안에 둡니다.
     const fixed=[mentions,header,details,closing,products,guidance,footer].reduce((n,s)=>n+s.length,0);
-    const description=clip(eventDescription(event.description,alertRoles),Math.max(0,3900-fixed));
+    const original=eventDescription(publicDescription(event),alertRoles);
+    const budget=Math.max(0,3900-fixed);
+    const abbreviated=original.length>budget;
+    const description=clip(original,budget);
     const container=new ContainerBuilder().setAccentColor(eventColor(event.status));
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header));
-    if(description)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
-    container.addSeparatorComponents(new SeparatorBuilder());
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(header))
+      .addSeparatorComponents(new SeparatorBuilder())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(products));
+    const links=[];
+    if(event.winner_count>5)links.push(button(`ui:products:${event.id}:0`,'전체 상품 보기',ButtonStyle.Secondary));
+    if(abbreviated||['allow_roles','deny_roles'].some(key=>JSON.parse(event[key]||'[]').length>20))
+      links.push(button(`ui:event:${event.id}:0`,'이벤트 안내 전체 보기',ButtonStyle.Secondary));
+    if(links.length)container.addActionRowComponents(row(...links));
     if(image)container.addMediaGalleryComponents(new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(`attachment://${image.filename}`).setDescription(image.description)));
     else container.addTextDisplayComponents(new TextDisplayBuilder().setContent(details));
     if(closing)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(closing));
-    container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(products));
-    if(event.winner_count>5)container.addActionRowComponents(row(button(`ui:products:${event.id}:0`,'전체 상품 보기',ButtonStyle.Secondary)));
-    if(guidance)container.addSeparatorComponents(new SeparatorBuilder()).addTextDisplayComponents(new TextDisplayBuilder().setContent(guidance));
+    if(guidance||description)container.addSeparatorComponents(new SeparatorBuilder());
+    if(guidance)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(guidance));
+    if(description)container.addTextDisplayComponents(new TextDisplayBuilder().setContent(description));
     container.addTextDisplayComponents(new TextDisplayBuilder().setContent(footer));
     container.addActionRowComponents(...this.eventComponents(event));
     const alert=mentions?new TextDisplayBuilder().setId(roleAlertId).setContent(mentions):null;
@@ -198,21 +215,34 @@ export class DiscordTransport {
   applicationView(event) {
     const decision=this.store.get("SELECT action,actor_id,created_at FROM audit WHERE event_id=? AND action IN ('APPROVED','REJECTED','CANCELLED','FORCE_ENDED') ORDER BY id DESC LIMIT 1",event.id);
     const pending=event.status==='PENDING'||event.status==='DRAFT';
-    const label=pending?'⏳ 승인 대기':event.status==='REJECTED'?'❌ 거절 완료':event.status==='CANCELLED'?'⚪ 취소됨':'✅ 승인 완료';
+    const reviewed=Boolean(this.store.get("SELECT id FROM audit WHERE event_id=? AND action='APPROVED' LIMIT 1",event.id))||
+      ['STARTING','RUNNING','DRAWN','COMPLETED'].includes(event.status);
+    const approval=event.status==='REJECTED'?'신청 반려':reviewed?'승인 완료':event.status==='CANCELLED'?'취소':'승인 대기';
+    const progress=event.status==='STARTING'?'게시 대기':pending||event.status==='REJECTED'?'공개 전':this.eventStatus(event);
     const embed=new EmbedBuilder().setColor(eventColor(event.status))
-      .setTitle(`이벤트 ${label}`).setDescription(`**${event.title}**\n\n${event.description}`)
+      .setTitle(event.title).setDescription(`**심사** · ${approval}\n**진행** · ${progress}`)
       .setFooter({text:`job:application:${event.id}`})
-      .addFields({name:'주최자',value:`<@${event.owner_id}>`,inline:true},
-        {name:'당첨 인원',value:`${event.winner_count}명`,inline:true},
-        {name:'진행 시간 / 수령 시간',value:eventTimesText(event),inline:false},
-        {name:'상품',value:productSummary(this.store,this.vault,event,{revealPrivate:true,limit:3})});
-    embed.addFields(...roleConditionFields(event));
-    if(!pending)embed.addFields({name:'진행 상태',value:statuses[event.status]||event.status,inline:true});
+      .addFields(
+        {name:'주최자',value:`<@${event.owner_id}>`,inline:true},
+        {name:'당첨 예정 인원',value:`${event.winner_count}명`,inline:true},
+        {name:'진행 / 수령 시간',value:eventTimesText(event)},
+        {name:'상품',value:productSummary(this.store,this.vault,event,{revealPrivate:true,limit:3})},
+        ...roleConditionFields(event),
+      );
     if(event.proof_required)embed.addFields({name:'인증 안내',value:event.proof_instructions||'없음'});
-    if(decision)embed.addFields({name:'처리자',value:decision.actor_id?`<@${decision.actor_id}>`:'기록 없음',inline:true},{name:'처리 시각',value:`<t:${Math.floor(decision.created_at/1000)}:F>`,inline:true});
-    if(event.status==='REJECTED')embed.addFields({name:'거절 사유',value:event.rejection_reason||'사유 없음'});
-    const components=[button(`ui:manageevent:${event.id}`,'이벤트·상품 확인',ButtonStyle.Secondary)];
-    if(pending)components.push(button(`eapprove:${event.id}`,'승인·시작',ButtonStyle.Success),button(`ereject:${event.id}`,'거절',ButtonStyle.Danger));
+    // Keep the full description below review metadata within Discord's field limit.
+    let remaining=publicDescription(event);
+    for(let index=0;remaining;index++){
+      let cut=Math.min(remaining.length,1024);
+      if(/[\uD800-\uDBFF]/.test(remaining[cut-1]))cut--;
+      embed.addFields({name:index?'이벤트 설명 · 계속':'이벤트 설명',value:remaining.slice(0,cut)});
+      remaining=remaining.slice(cut);
+    }
+    if(event.review_note)embed.addFields({name:'검수 요청사항',value:'이벤트·상품 확인에서 볼 수 있어요.'});
+    if(event.status==='REJECTED')embed.addFields({name:'반려 사유',value:event.rejection_reason||'사유 없음'});
+    if(decision)embed.addFields({name:'처리 기록',value:`${decision.actor_id?`<@${decision.actor_id}>`:'기록 없음'} · <t:${Math.floor(decision.created_at/1000)}:f>`});
+    const components=pending?[button(`eapprove:${event.id}`,'승인·시작',ButtonStyle.Success),button(`ereject:${event.id}`,'반려',ButtonStyle.Danger)]:[];
+    components.push(button(`ui:manageevent:${event.id}`,'이벤트·상품 확인',ButtonStyle.Secondary));
     const channel=this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?",event.id)?.channel_id;
     if(event.public_message_id&&channel)components.push(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('이벤트 바로가기').setURL(`https://discord.com/channels/${event.guild_id}/${channel}/${event.public_message_id}`));
     return {content:'',embeds:[embed],components:[row(...components)],allowedMentions:{parse:[],users:[],roles:[]}};
@@ -224,18 +254,205 @@ export class DiscordTransport {
     if(message.author.id!==this.client.user.id)throw new Error('APPLICATION_MESSAGE_IDENTITY_MISMATCH');
     await channel.messages.edit(job.message_id,this.applicationView(this.store.event(event.id)));
   }
-  async updateWinnerDeadline(claim) {
-    const notice=this.store.get("SELECT channel_id,message_id FROM jobs WHERE id=? AND status='DONE'",`winner:${claim.id}`);
-    const channel=await this.client.channels.fetch(notice.channel_id);
-    const message=await channel.messages.fetch(notice.message_id);
-    const embed=message.embeds[0];
-    if(message.author.id!==this.client.user.id||embed?.footer?.text!==`job:winner:${claim.id}`)throw new Error('WINNER_MESSAGE_IDENTITY_MISMATCH');
-    const index=embed.fields.findIndex(field=>field.name==='수령 기한');
-    if(index<0)throw new Error('WINNER_DEADLINE_FIELD_MISSING');
-    const field=embed.fields[index],value=deadline(claim.claim_deadline);
-    if(field.value===value)return;
-    const updated=EmbedBuilder.from(embed).spliceFields(index,1,{...field,value});
-    await channel.messages.edit(message.id,{embeds:[updated],allowedMentions:{parse:[],repliedUser:false}});
+  winnerNotice(event,claim) {
+    const product=productInfo(this.store,this.vault,event,claim.slot);
+    const productName=product?.name||event.title;
+    const direct=Boolean(product?.direct),status=claim.status||'ANNOUNCING';
+    const awaiting=status==='ANNOUNCING'||status==='CLAIMABLE',submitting=status==='SUBMITTING';
+    let title=awaiting?'당첨을 축하해요!':status==='DELIVERED'?deliveryStatus(direct):statuses[status];
+    let context=awaiting?'수령 대기':'',hint='';
+    let label=awaiting?'상품 수령하기':submitting?'인증 자료 제출하기':status==='DELIVERED'?(direct?'연락 안내 완료':'수령 완료'):'수령 불가';
+    let due=awaiting?(claim.claim_deadline?deadline(claim.claim_deadline):`게시 확인 후 ${formatMinutes(event.claim_ms/60_000)} 이내`):'';
+    if(awaiting){
+      const earlier=this.store.get("SELECT id FROM claims WHERE event_id=? AND slot=? AND id<>? AND status IN ('EXPIRED','DENIED') LIMIT 1",event.id,claim.slot,claim.id);
+      if(earlier)context='재추첨 당첨 · 수령 대기';
+      hint=event.proof_required?'상품 수령하기를 누르면 5분 동안 인증 자료를 제출할 수 있어요.':direct?'개인 DM으로 주최자 연락 방법을 안내해요.':'개인 DM으로 상품을 보내드려요.';
+    }else if(submitting){
+      if(claim.submit_deadline)due=deadline(claim.submit_deadline);
+      hint='제출 기한 안에 인증 자료를 보내주세요.';
+    }else if(status==='EXPIRED'||status==='DENIED'){
+      const ended=this.store.get("SELECT id,action FROM audit WHERE claim_id=? AND action IN ('EXPIRED','MANUAL_REROLL','PROOF_DENY') ORDER BY id DESC LIMIT 1",claim.id);
+      const replaced=ended&&this.store.get(`SELECT a.id FROM audit a JOIN claims c ON c.id=a.claim_id
+        WHERE a.event_id=? AND c.slot=? AND a.action='DRAWN' AND a.id>? LIMIT 1`,event.id,claim.slot,ended.id);
+      const slot=this.store.get('SELECT status FROM prizes WHERE event_id=? AND slot=?',event.id,claim.slot);
+      const expired=status==='EXPIRED'&&ended?.action!=='MANUAL_REROLL';
+      title=expired?(claim.claim_deadline&&!this.store.get("SELECT id FROM audit WHERE claim_id=? AND action='PROOF_STARTED' LIMIT 1",claim.id)?'수령 기한 만료':'인증 제출 기한 만료'):'당첨 종료';
+      if(event.status==='CANCELLED'&&!ended){title='이벤트 종료';hint='이벤트가 종료되어 상품을 수령할 수 없어요.';}
+      else if(replaced){context='재추첨 완료';}
+      else if(event.status==='CANCELLED'){context='재추첨 종료';hint='이벤트가 종료되어 재추첨을 진행하지 않아요.';}
+      else if(slot?.status==='EXHAUSTED'){context='재추첨 후보 없음';hint='다시 추첨할 참가자가 없어 이 상품을 마감했어요.';}
+      else{context='재추첨 진행 중';hint='새 당첨자를 찾고 있어요.';}
+      label=expired?title:'수령 불가';
+      if(title==='수령 기한 만료'&&claim.claim_deadline)due=deadline(claim.claim_deadline);
+    }else if(status==='DELIVERED'){
+      hint=direct?'주최자 연락 방법을 개인 DM으로 안내했어요.':'개인 DM으로 상품을 보냈어요.';
+    }else if(status==='DELIVERY_FAILED'){
+      hint=[dmSettingsHint(claim.last_error),'**내 당첨 → 상품 전달 다시 시도**를 눌러주세요.'].filter(Boolean).join('\n');
+    }
+    const display=value=>escapeMarkdown(String(value||'').replace(/[\r\n]+/g,' '));
+    const accent=awaiting?messageColors.active:eventColor(status);
+    const card=new ContainerBuilder().setAccentColor(accent)
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${title}\n-# ${display(event.title)}${context?` · ${context}`:''}`))
+      .addSeparatorComponents(new SeparatorBuilder())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`### ${display(productName)}\n-# ${claim.slot}번 상품 · ${direct?'실물 · 주최자 연락':'디지털 · 개인 DM'}`));
+    if(due||hint)card.addTextDisplayComponents(new TextDisplayBuilder().setContent([
+      due&&`**${submitting?'제출 기한':'수령 기한'}** · ${due}`,hint,
+    ].filter(Boolean).join('\n')));
+    card.addActionRowComponents(row(button(`claim:${claim.id}`,label,awaiting||submitting?ButtonStyle.Success:ButtonStyle.Secondary).setDisabled(!awaiting&&!submitting)))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${winnerMarker(claim.id)}`));
+    return {flags:MessageFlags.IsComponentsV2,components:[new TextDisplayBuilder().setContent(`<@${claim.user_id}>`),card]};
+  }
+  winnerListNotice(event, posting = false) {
+    const history = this.store.all(`SELECT c.slot,c.user_id,c.status,c.claim_deadline,c.submit_deadline,ended.action AS end_action,
+      EXISTS (SELECT 1 FROM audit proof WHERE proof.claim_id=c.id AND proof.action='PROOF_STARTED') AS proof_started
+      FROM claims c JOIN audit a ON a.claim_id=c.id AND a.action='DRAWN'
+      LEFT JOIN audit ended ON ended.claim_id=c.id AND ended.action IN ('EXPIRED','MANUAL_REROLL','PROOF_DENY')
+      WHERE c.event_id=? ORDER BY a.id`, event.id);
+    const latest = new Map(), replacements = new Set(), users = [];
+    for (const claim of history) {
+      if (latest.has(claim.slot)) replacements.add(claim.slot);
+      latest.set(claim.slot, claim);
+    }
+    const display = (value, limit) => clip(escapeMarkdown(String(value).replace(/[\r\n]+/g,' ').replaceAll('<','‹')), limit);
+    const now = Date.now();
+    const prizes = this.store.all('SELECT slot,status,delivery_mode FROM prizes WHERE event_id=? ORDER BY slot', event.id);
+    const compact = prizes.length > 20;
+    const byStatus = new Map(), lines = [];
+    let canClaim = false;
+    for (const prize of prizes) {
+      const {slot} = prize, claim = latest.get(slot), replaced = replacements.has(slot);
+      let state, until;
+      if (event.status==='CANCELLED' && claim?.status!=='DELIVERED') state='이벤트 종료';
+      else if (!claim) state='당첨자 없음';
+      else if (['EXPIRED','DENIED'].includes(claim.status)) {
+        const expiry=claim.end_action==='EXPIRED'?(claim.proof_started?'인증 제출 기한 만료':'수령 기한 만료'):'';
+        state=[expiry,prize.status==='EXHAUSTED'?'재추첨 후보 없음':'재추첨 진행 중'].filter(Boolean).join(' · ');
+      } else if (claim.status==='ANNOUNCING') {
+        const starting = posting && !replaced;
+        state=starting?'수령 대기':replaced?'재추첨 안내 전송 중':'당첨 안내 전송 중';
+        if (starting) {
+          users.push(claim.user_id);
+          canClaim = true;
+        }
+      } else if (claim.status==='CLAIMABLE') {
+        const open=claim.claim_deadline>now;
+        state=open?(replaced?'재추첨 당첨 · 수령 대기':'수령 대기'):'수령 기한 만료';
+        if (open) { until=claim.claim_deadline; canClaim=true; }
+      } else if (claim.status==='SUBMITTING') {
+        const open=claim.submit_deadline>now;
+        state=open?'인증 제출 중':'인증 제출 기한 만료';
+        if (open) { until=claim.submit_deadline; canClaim=true; }
+      } else {
+        state=claim.status==='DELIVERED'?deliveryStatus(prize.delivery_mode==='DIRECT'):statuses[claim.status];
+      }
+      const winner = claim && ['ASSIGNED','DELIVERED'].includes(prize.status) ? `<@${claim.user_id}>` : '';
+      if (compact) {
+        if (!byStatus.has(state)) byStatus.set(state, []);
+        byStatus.get(state).push([String(slot)+'번',winner].filter(Boolean).join(' '));
+      } else {
+        const product = productInfo(this.store,this.vault,event,slot);
+        const item = `**${slot}번 · ${display(product.name,72)}** · ${product.direct?'실물':'디지털'}`;
+        lines.push([item,winner,state,until&&`<t:${Math.floor(until/1000)}:t>`].filter(Boolean).join(' · '));
+      }
+    }
+    if (compact) {
+      for (const [state, entries] of byStatus) lines.push(`**${state}**\n${entries.join(' · ')}`);
+    }
+    const heading = event.status==='CANCELLED'?'이벤트 종료':'당첨 안내';
+    const card = new ContainerBuilder().setAccentColor(canClaim?messageColors.active:eventColor(event.status))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## ${heading}\n-# ${display(event.title,140)}`))
+      .addSeparatorComponents(new SeparatorBuilder())
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join(compact?'\n\n':'\n')));
+    if (posting && users.length) card.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# 수령 제한 ${formatMinutes(event.claim_ms/60_000)}`));
+    card.addActionRowComponents(row(button(`claimlist:${event.id}`,'상품 수령하기',canClaim?ButtonStyle.Success:ButtonStyle.Secondary).setDisabled(!canClaim)))
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# job:winnerList:${event.id}`));
+    return {flags:MessageFlags.IsComponentsV2,components:[card],allowedMentions:posting?{parse:[],users,repliedUser:false}:{...editMentions(card.toJSON()),repliedUser:false}};
+  }
+  rerollReply(event, first) {
+    const winners = this.store.winnerPingClaims(first).filter(member=>member.status==='ANNOUNCING');
+    if (!winners.length) throw Object.assign(new Error('WINNER_ENDED'),{code:'WINNER_ENDED',definite:true});
+    const changes = this.store.all(`SELECT c.slot,c.user_id,a.action,
+      EXISTS (SELECT 1 FROM audit proof WHERE proof.claim_id=c.id AND proof.action='PROOF_STARTED') AS proof_started
+      FROM claims c JOIN audit a ON a.claim_id=c.id
+      WHERE c.event_id=? AND a.action IN ('EXPIRED','MANUAL_REROLL','PROOF_DENY') ORDER BY a.id`,event.id);
+    const previous = new Map(changes.map(change=>[change.slot,change]));
+    const lines = winners.map(winner=>{
+      const old = previous.get(winner.slot);
+      let reason = '재추첨';
+      if (old?.action==='MANUAL_REROLL') reason='관리자 요청';
+      if (old?.action==='PROOF_DENY') reason='인증 거절';
+      if (old?.action==='EXPIRED') reason=old.proof_started?'인증 제출 기한 만료':'수령 기한 만료';
+      const from = old ? `<@${old.user_id}> → ` : '';
+      return {reason,text:`**${winner.slot}번 상품** · ${from}<@${winner.user_id}>`};
+    });
+    const common = lines.every(line=>line.reason===lines[0].reason);
+    const heading = `**재추첨 안내 (${winners.length}명)**`;
+    const explanation = {
+      '수령 기한 만료':'기존 당첨자의 수령 기한이 만료되어 재추첨했습니다.',
+      '인증 제출 기한 만료':'기존 당첨자의 인증 제출 기한이 만료되어 재추첨했습니다.',
+      '인증 거절':'인증이 거절되어 재추첨했습니다.',
+      '관리자 요청':'관리자 요청으로 재추첨했습니다.',
+    }[lines[0].reason];
+    const content = [
+      common && explanation ? `${heading}\n${explanation}` : heading,
+      lines.map(line=>common?line.text:`${line.text} · ${line.reason}`).join('\n'),
+      `**수령 제한** · ${formatMinutes(event.claim_ms/60_000)}\n-# job:winnerPing:${first}`,
+    ].join('\n\n');
+    return {content,components:this.pingButtons(first,true),allowedMentions:{parse:[],users:winners.map(winner=>winner.user_id),repliedUser:false}};
+  }
+  pingButtons(first,open) {
+    return [row(button(`claimping:${first}`,'상품 수령하기',open?ButtonStyle.Success:ButtonStyle.Secondary).setDisabled(!open))];
+  }
+  async updatePingDeadline(claim,now=Date.now()) {
+    const job=this.store.get('SELECT * FROM jobs WHERE id=?',`winnerPing:${claim.id}`);
+    if(!job?.message_id)return;
+    const channel=await this.client.channels.fetch(job.channel_id);
+    const message=await channel.messages.fetch(job.message_id);
+    if(message.author.id!==this.client.user.id||!message.content?.endsWith(`\n-# job:${job.id}`))return;
+    const members=this.store.winnerPingClaims(claim.id);
+    const due=members.find(member=>member.claim_deadline)?.claim_deadline;
+    if(!due)return;
+    const content=message.content.replace(/^\*\*수령 제한\*\* · .*$/m,`**수령 기한** · ${deadline(due)}`);
+    const open=members.some(member=>member.status==='CLAIMABLE'&&member.claim_deadline>now||
+      member.status==='SUBMITTING'&&member.submit_deadline>now);
+    const current=message.components?.[0]?.components?.[0];
+    if(content===message.content&&current&&Boolean(current.disabled)===!open)return;
+    this.guard?.();
+    await channel.messages.edit(message.id,{content,components:this.pingButtons(claim.id,open),allowedMentions:{parse:[],repliedUser:false}});
+  }
+  async updateWinnerList(event, notice) {
+    if(!notice?.channel_id||!notice.message_id)return;
+    return this.publicLock(notice.id,async()=>{
+      const channel=await this.client.channels.fetch(notice.channel_id);
+      const message=await channel.messages.fetch(notice.message_id);
+      if(message.author.id!==this.client.user.id||!identifiesWinnerCard(message,'winnerList',event.id))throw new Error('WINNER_LIST_MESSAGE_IDENTITY_MISMATCH');
+      const {components,allowedMentions}=this.winnerListNotice(this.store.event(event.id));
+      this.guard?.();
+      await channel.messages.edit(message.id,{components,allowedMentions});
+    });
+  }
+  async updateWinnerNotice(claim) {
+    return this.publicLock(`winner:${claim.id}`,async()=>{
+      const notice=this.store.get("SELECT channel_id,message_id FROM jobs WHERE id=? AND status='DONE'",`winner:${claim.id}`);
+      if(!notice?.channel_id||!notice.message_id)return;
+      const channel=await this.client.channels.fetch(notice.channel_id);
+      const message=await channel.messages.fetch(notice.message_id);
+      if(message.author.id!==this.client.user.id||!identifiesWinnerCard(message,'winner',claim.id))throw new Error('WINNER_MESSAGE_IDENTITY_MISMATCH');
+      const latest=this.store.claim(claim.id);
+      const event=this.store.event(latest.event_id);
+      this.guard?.();
+      const {flags,components}=this.winnerNotice(event,latest);
+      const currentFlags=Number(message.flags?.bitfield??message.flags??0);
+      if(currentFlags&MessageFlags.IsComponentsV2){
+        await channel.messages.edit(message.id,{components,allowedMentions:{parse:[],repliedUser:false}});
+      }else{
+        // MessagePayload converts null content to an empty string. Send null on the wire for migration.
+        await this.client.rest.patch(Routes.channelMessage(notice.channel_id,message.id),{body:{
+          flags:currentFlags|flags,content:null,embeds:[],components:components.map(component=>component.toJSON()),
+          allowed_mentions:{parse:[],replied_user:false},
+        }});
+      }
+    });
   }
   async retireEvent(job,event) {
     return this.publicLock(event.id,async()=>{
@@ -255,7 +472,8 @@ export class DiscordTransport {
       const channel = await this.client.channels.fetch(channelId);
       sending = true;
       return await channel.send({
-        embeds: [new EmbedBuilder().setColor(0x57f287).setTitle(`${event.title} · ${claim.slot}번 ${product.name}`)
+        embeds: [new EmbedBuilder().setColor(0x57f287).setTitle(deliveryStatus(product.direct))
+          .addFields({name:'이벤트 · 상품',value:`${event.title} · ${claim.slot}번 ${product.name}`})
           .setDescription(content.text || '첨부된 상품 이미지를 확인해주세요.')
           .setFooter({ text: `giveaway-delivery:${claim.id}` })],
         files: files(content, 'prize'),
@@ -268,17 +486,45 @@ export class DiscordTransport {
   async channelFor(job, event, claim) {
     if(job.kind==='proof')return job.id.includes(':host:')&&job.channel_id?job.channel_id:this.prepareDM(event.owner_id);
     if (job.channel_id) return job.channel_id;
+    if(job.kind==='winnerPing')return this.store.winnerList(event.id)?.channel_id;
     if(['bump','startAlert'].includes(job.kind))return this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?",event.id)?.channel_id;
     if(HOST_NOTICE_KINDS.has(job.kind))return this.prepareDM(event.owner_id);
     const settings = this.store.guild(event.guild_id);
     if (['application', 'deliveryIssue', 'drawIssue'].includes(job.kind)) return settings.manager_channel;
     if (['rejected'].includes(job.kind)) return this.prepareDM(event.owner_id);
     if (['rework', 'denied'].includes(job.kind)) return this.prepareDM(claim.user_id);
-    if(['winner','closed'].includes(job.kind)&&event.public_message_id) {
+    if(['winner','winnerList','received','receivedFinal','closed'].includes(job.kind)&&event.public_message_id) {
       const original=this.store.get("SELECT channel_id FROM jobs WHERE kind='start' AND ref_id=?",event.id);
       if(original?.channel_id)return original.channel_id;
     }
     return settings.event_channel;
+  }
+  deliveryIssueEmbed(job,event,claim) {
+    const done=claim.status==='DELIVERED';
+    const {latest}=this.store.deliveryErrors(claim.id);
+    const retries=this.store.get("SELECT COUNT(*) AS n FROM audit WHERE claim_id=? AND action='DM_RETRY'",claim.id).n;
+    const code=latest?this.store.get('SELECT action FROM audit WHERE id=?',latest).action.slice(3):null;
+    const title=done?deliveryStatus(isDirect(this.store,event.id,claim.slot)):'상품 전달 상태 확인 필요';
+    const lines=[
+      `**${event.title}** · ${claim.slot}번 상품`,
+      `당첨자 · <@${claim.user_id}>`,
+      !done&&`상태 · ${statuses[claim.status]}`,
+      code&&`최근 오류 · ${dmErrorText(code)}`,
+      code&&`재시도 · ${retries}회`,
+      done&&`처리 완료 · <t:${Math.floor(claim.completed_at/1000)}:f>`,
+      claim.status==='DELIVERY_FAILED'&&'당첨자가 **내 당첨 → 상품 전달 다시 시도**에서 재시도할 수 있어요.',
+      claim.status==='DELIVERY_UNKNOWN'&&'중복 지급을 막기 위해 관리자 메뉴에서 **지급 누락 확인 → DM 누락 확인**을 눌러주세요.',
+      `당첨 번호 · \`${claim.id}\``,
+    ];
+    return new EmbedBuilder().setTitle(title).setDescription(lines.filter(Boolean).join('\n'))
+      .setColor(done?messageColors.active:messageColors.pending).setFooter({text:`job:${job.id}`});
+  }
+  async updateDeliveryIssue(job,event,claim) {
+    const channel=await this.client.channels.fetch(job.channel_id);
+    const message=await channel.messages.fetch(job.message_id);
+    if(message.author.id!==this.client.user.id||message.embeds?.[0]?.footer?.text!==`job:${job.id}`)throw new Error('DELIVERY_NOTICE_MISMATCH');
+    this.guard?.();
+    await channel.messages.edit(job.message_id,{embeds:[this.deliveryIssueEmbed(job,event,this.store.claim(claim.id))],allowedMentions:{parse:[]}});
   }
   async sendNotification(job, event, claim) {
     let sending = false;
@@ -288,12 +534,12 @@ export class DiscordTransport {
       // 전송 전에 대상 채널을 기록해 설정 변경·재시작 후에도 동일한 메시지를 찾습니다.
       this.store.run('UPDATE jobs SET channel_id=? WHERE id=?', channelId, job.id);
       const marker = `job:${job.id}`;
-      const embed = new EmbedBuilder().setColor(0x5865f2).setFooter({ text: marker });
+      let embed = new EmbedBuilder().setColor(0x5865f2).setFooter({ text: marker });
       if(['winner','received','hostReceived','hostStarted'].includes(job.kind))embed.setColor(messageColors.active);
       if(['proof','rework','deliveryIssue','drawIssue'].includes(job.kind))embed.setColor(messageColors.pending);
       if(['denied','rejected'].includes(job.kind))embed.setColor(messageColors.error);
-      if(['expired','closed','hostCancelled','hostDraftExpired'].includes(job.kind))embed.setColor(messageColors.ended);
-      let components = [], content = '';
+      if(['closed','receivedFinal','hostCancelled','hostDraftExpired'].includes(job.kind))embed.setColor(messageColors.ended);
+      let components = [];
       const users = [], roles = [];
       switch (job.kind) {
         case 'hostCreated':
@@ -309,7 +555,7 @@ export class DiscordTransport {
           embed.setTitle('이벤트 진행 승인·게시 완료').setDescription(`**${event.title}**\n\n승인되어 참여를 받기 시작했어요.\n**참여 마감** ${deadline(event.ends_at)}`);break;
         case 'hostReceived': {
           const direct=isDirect(this.store,event.id,claim.slot);
-          embed.setTitle(direct?'당첨자에게 연락 안내 완료':'당첨자 상품 수령 완료').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n당첨자: <@${claim.user_id}>${direct?'\n\n당첨자 프로필에서 개인 DM으로 연락해 실물 전달을 진행해주세요.\n이름·주소·연락처는 당첨자와 직접 주고받고 봇에 제출하지 마세요.\n이 안내는 배송·실물 수령 완료를 뜻하지 않습니다.':''}\n\n당첨 번호: \`${claim.id}\``);
+          embed.setTitle(deliveryStatus(direct)).setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n당첨자: <@${claim.user_id}>${direct?'\n\n당첨자 프로필에서 개인 DM으로 연락해 실물 전달을 진행해주세요.\n이름·주소·연락처는 당첨자와 직접 주고받고 봇에 제출하지 마세요.\n이 안내는 배송·실물 수령 완료를 뜻하지 않습니다.':''}\n\n당첨 번호: \`${claim.id}\``);
           if(direct)components=[row(profileButton(claim.user_id,'당첨자 프로필 열기'))];
           break;
         }
@@ -361,14 +607,32 @@ export class DiscordTransport {
             enforceNonce:true,
           });
         }
-        case 'winner':
-          content = `<@${claim.user_id}>`; users.push(claim.user_id);
-          embed.setTitle('당첨을 축하해요!').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n${event.proof_required?'수령 버튼을 누른 뒤 **5분 안에 인증 자료**를 제출해주세요.':isDirect(this.store,event.id,claim.slot)?'수령 버튼을 누르면 주최자와 연락할 수 있도록 개인 DM으로 안내해요.':'수령 버튼을 누르면 개인 DM으로 상품을 보내드려요.'}\n\n당첨 번호: \`${claim.id}\``)
-            .addFields({name:'수령 기한',value:claim.claim_deadline?deadline(claim.claim_deadline):`당첨 안내 게시 확인 후 ${formatMinutes(event.claim_ms/60_000)} 이내`,inline:true},{name:'전달 방식',value:isDirect(this.store,event.id,claim.slot)?'실물 · 주최자 연락':'디지털 · 개인 DM',inline:true});
-          components = [row(button(`claim:${claim.id}`, '수령', ButtonStyle.Success))];
-          break;
+        case 'winner': {
+          sending=true;
+          const body=this.winnerNotice(event,claim);
+          const reply=event.public_message_id?{messageReference:event.public_message_id,failIfNotExists:false}:undefined;
+          return await channel.send({...body,allowedMentions:{parse:[],users:[claim.user_id],roles:[],repliedUser:false},
+            ...(reply?{reply}:{}),nonce:nonce(job.id),enforceNonce:true});
+        }
+        case 'winnerList': {
+          const current = this.store.event(event.id);
+          if(current.status==='CANCELLED')throw Object.assign(new Error('WINNER_ENDED'),{code:'WINNER_ENDED',definite:true});
+          const body = this.winnerListNotice(current,true);
+          const reply = current.public_message_id?{messageReference:current.public_message_id,failIfNotExists:false}:undefined;
+          sending = true;
+          return await channel.send({...body,...(reply?{reply}:{}),nonce:nonce(job.id),enforceNonce:true});
+        }
+        case 'winnerPing': {
+          const body = this.rerollReply(event,claim.id);
+          const notice = this.store.winnerList(event.id);
+          sending = true;
+          return await channel.send({
+            ...body,
+            reply:{messageReference:notice.message_id,failIfNotExists:false},nonce:nonce(job.id),enforceNonce:true,
+          });
+        }
         case 'proof':
-          embed.setTitle('주최자 인증 검수 요청').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n당첨자: <@${claim.user_id}>\n\n**인증 자료 확인·검수**에서 승인·보완 요청·거절을 선택해주세요.\nDM을 사용할 수 없으면 내 신청 → 내 이벤트 인증 대기에서 확인할 수 있어요.\n\n당첨 번호: \`${claim.id}\` · 제출 ${claim.proof_version}차`);
+          embed.setTitle('인증 검수 요청').setDescription(`**${event.title}**\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot,true).name}**\n당첨자: <@${claim.user_id}>\n\n**인증 자료 확인·검수**에서 승인·보완 요청·거절을 선택해주세요.\nDM을 사용할 수 없으면 내 신청 → 내 이벤트 인증 대기에서 확인할 수 있어요.\n\n당첨 번호: \`${claim.id}\` · 제출 ${claim.proof_version}차`);
           components = [row(button(`pview:${claim.id}`, '인증 자료 확인·검수'))];
           break;
         case 'rework': {
@@ -377,17 +641,30 @@ export class DiscordTransport {
           components=[row(button(`ui:proofupload:${claim.id}:${claim.proof_version}`,'보완 제출',ButtonStyle.Success),button(`proofstatus:${claim.id}`,'상태 확인',ButtonStyle.Secondary))];
           break;
         }
-        case 'denied': embed.setTitle('인증 거절').setDescription(`이벤트: ${event.title}\n당첨 번호: ${claim.id}\n해당 당첨 자리는 리롤됩니다.`); break;
-        case 'expired': embed.setTitle('당첨 자리 리롤').setDescription(`이벤트: ${event.title}\n당첨 번호: ${claim.id}\n기존 당첨이 종료되어 해당 자리의 후보를 다시 추첨합니다.`); break;
-        case 'received': embed.setTitle(isDirect(this.store,event.id,claim.slot)?'주최자 연락 안내 완료':'상품 수령 완료').setDescription(`**${event.title}**\n\n${claim.slot}번 상품: **${productInfo(this.store,this.vault,event,claim.slot).name}**\n당첨자: <@${claim.user_id}>\n-# 당첨 번호: ${claim.id}`); break;
-        case 'deliveryIssue': embed.setTitle('상품 전달 상태 확인 필요').setDescription(`이벤트: ${event.title}\n당첨 번호: ${claim.id}\n상태: ${statuses[claim.status]}\n실패 건은 내 당첨의 다시 시도 버튼, 결과 불명 건은 관리자 메뉴의 지급 결과 확인 버튼을 사용해주세요.`); break;
-        case 'drawIssue': embed.setTitle('추첨 지연').setDescription(`이벤트: ${event.title}\n이벤트 번호: ${event.id}\n참여자 역할 확인에 실패해 추첨을 보류했어요. 서버 접근 권한과 네트워크를 확인해주세요. 다음 주기에 재시도합니다.`); break;
-        case 'rejected': embed.setTitle('이벤트 신청 거절').setDescription(`이벤트: ${event.title}\n이벤트 번호: ${event.id}\n사유: ${event.rejection_reason}\n봇의 상품 원문은 삭제되었습니다.`); break;
+        case 'denied': embed.setTitle('인증 거절').setDescription(`이벤트: ${event.title}\n당첨 번호: ${claim.id}\n해당 상품을 다시 추첨해요.`); break;
+        case 'received':
+        case 'receivedFinal': {
+          const final=job.kind==='receivedFinal';
+          const product=productInfo(this.store,this.vault,event,claim.slot);
+          const lines=[`**${event.title}**`,`${claim.slot}번 상품: **${product.name}**`,`당첨자: <@${claim.user_id}>`];
+          if(final&&event.winner_count>1){
+            const {sent,direct}=this.store.get(`SELECT COUNT(*) sent, SUM(CASE WHEN delivery_mode='DIRECT' THEN 1 ELSE 0 END) AS direct
+              FROM prizes WHERE event_id=? AND status='DELIVERED'`,event.id);
+            lines.push([sent-direct&&`디지털 지급 ${sent-direct}건`,Number(direct)&&`실물 연락 안내 ${direct}건`,
+              event.winner_count-sent&&`미지급 ${event.winner_count-sent}건`].filter(Boolean).join(' · '));
+          }
+          lines.push(`-# 당첨 번호: ${claim.id}`);
+          embed.setTitle(deliveryStatus(product.direct)+(final?' · 이벤트 종료':'')).setDescription(lines.join('\n'));
+          break;
+        }
+        case 'deliveryIssue': embed=this.deliveryIssueEmbed(job,event,this.store.claim(claim.id)); break;
+        case 'drawIssue': embed.setTitle('추첨 지연').setDescription(`이벤트: ${event.title}\n이벤트 번호: ${event.id}\n참가자 역할을 확인하지 못했어요. 접근 권한과 연결 상태를 확인해주세요. 봇이 추첨을 다시 시도해요.`); break;
+        case 'rejected': embed.setTitle('이벤트 신청 반려').setDescription(`이벤트: ${event.title}\n이벤트 번호: ${event.id}\n사유: ${event.rejection_reason}\n봇의 상품 원문은 삭제되었습니다.`); break;
         case 'closed': {
           const sent = this.store.get("SELECT count(*) n FROM prizes WHERE event_id=? AND status='DELIVERED'", event.id).n;
           const directSent=this.store.get("SELECT count(*) n FROM prizes WHERE event_id=? AND status='DELIVERED' AND delivery_mode='DIRECT'",event.id).n;
           const results=[sent-directSent?`디지털 지급 완료: ${sent-directSent}건`:'',directSent?`실물 연락 안내 완료: ${directSent}건`:''].filter(Boolean).join('\n');
-          embed.setTitle(this.eventStatus(event)==='강제 종료'?'이벤트 강제 종료':event.status === 'CANCELLED' ? '이벤트 취소' : '이벤트 마감').setDescription(`**${event.title}**\n\n**처리 완료 ${sent}/${event.winner_count}**${results?'\n'+results:''}\n\n${sent < event.winner_count ? '남은 미지급 상품 원문은 삭제되었습니다.' : directSent?'실물 전달은 주최자와 당첨자가 개인 DM으로 진행합니다.':'모든 상품이 지급되었습니다.'}`);
+          embed.setTitle(this.eventStatus(event)==='강제 종료'?'이벤트 강제 종료':event.status === 'CANCELLED' ? '이벤트 취소' : '이벤트 종료').setDescription(`**${event.title}**\n\n**상품 자리 처리 ${sent}/${event.winner_count}**${results?'\n'+results:''}\n\n${sent < event.winner_count ? `미처리 ${event.winner_count-sent}자리 · 전달 원문을 삭제했어요.` : directSent?'실물 전달은 주최자와 당첨자가 개인 DM으로 진행해요.':'디지털 상품을 모두 지급했어요.'}`);
           break;
         }
         default: throw Object.assign(new Error('알림 종류 오류'), { definite: true });
@@ -395,8 +672,8 @@ export class DiscordTransport {
       if(HOST_NOTICE_KINDS.has(job.kind))embed.setDescription(embed.data.description+'\n\n-# 주최 알림 끄기: /gon alert off');
       if(HOST_NOTICE_KINDS.has(job.kind)&&this.store.get('SELECT enabled FROM notification_prefs WHERE user_id=?',event.owner_id)?.enabled===0)throw Object.assign(new Error('NOTICE_DISABLED'),{code:'NOTICE_DISABLED',definite:true});
       sending = true;
-      const reply=['winner','closed'].includes(job.kind)&&event.public_message_id?{messageReference:event.public_message_id,failIfNotExists:false}:undefined;
-      return await channel.send({ content, embeds: [embed], components, allowedMentions: { parse: [], users, roles, ...(reply?{repliedUser:false}:{}) }, ...(reply?{reply}:{}), nonce: nonce(job.id), enforceNonce: true });
+      const reply=['closed','receivedFinal'].includes(job.kind)&&event.public_message_id?{messageReference:event.public_message_id,failIfNotExists:false}:undefined;
+      return await channel.send({ content:'', embeds: [embed], components, allowedMentions: { parse: [], users, roles, ...(reply?{repliedUser:false}:{}) }, ...(reply?{reply}:{}), nonce: nonce(job.id), enforceNonce: true });
     } catch (error) { if (!sending) error.definite = true; throw markDefinite(error); }
   }
   async findMessage(channelId, marker, since = 0, deliveryNonce = null,componentId=null,contentSuffix=null) {
@@ -406,7 +683,7 @@ export class DiscordTransport {
     for (let page = 0; page < 10; page++) {
       const messages = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
       const found = messages.find(message => message.author.id === this.client.user.id &&
-        ((deliveryNonce && String(message.nonce) === deliveryNonce) || (contentSuffix&&message.content?.endsWith(contentSuffix)) || (componentId&&JSON.stringify((message.components||[]).map(c=>c.toJSON?c.toJSON():c)).includes(`"custom_id":"${componentId}"`)) || message.embeds?.some(embed => embed.footer?.text === marker || embed.footer?.text?.endsWith(` · ${marker}`)) || (marker.startsWith('job:bump:')&&(message.components||[]).some(c=>(c.content||c.data?.content)===`-# ${marker}`))));
+        ((deliveryNonce && String(message.nonce) === deliveryNonce) || (contentSuffix&&message.content?.endsWith(contentSuffix)) || (componentId&&JSON.stringify((message.components||[]).map(c=>c.toJSON?c.toJSON():c)).includes(`"custom_id":"${componentId}"`)) || message.embeds?.some(embed => embed.footer?.text === marker || embed.footer?.text?.endsWith(` · ${marker}`)) || (marker.startsWith('job:winner:')&&identifiesWinnerCard(message,'winner',marker.slice('job:winner:'.length))) || (marker.startsWith('job:winnerList:')&&identifiesWinnerCard(message,'winnerList',marker.slice('job:winnerList:'.length))) || (marker.startsWith('job:bump:')&&(message.components||[]).some(c=>(c.content||c.data?.content)===`-# ${marker}`))));
       if (found) return found;
       if (!messages.size || messages.size < 100 || messages.last().createdTimestamp < since - 60_000) return null;
       before = messages.last().id;
@@ -422,7 +699,8 @@ export class DiscordTransport {
       // Older sends may still need confirmation after upgrading.
       return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id),null,`\n새 이벤트가 시작됐어요. ${startAlertLink(event.guild_id,channel,original.message_id)}`);
     }
-    if(job.kind==='bump')return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id));
+    if(['bump','winner','winnerList'].includes(job.kind))return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id));
+    if(job.kind==='winnerPing')return this.findMessage(channel,`job:${job.id}`,job.created_at,nonce(job.id),null,`\n-# job:${job.id}`);
     if(job.kind==='proof')return this.findMessage(channel,`job:${job.id}`,job.created_at,null,`papprove:${claim.id}:${claim.proof_version}`);
     if(job.kind==='rework')return this.findMessage(channel,`job:${job.id}`,job.created_at,null,`ui:proofupload:${claim.id}:${claim.proof_version}`);
     if(job.kind==='start') {

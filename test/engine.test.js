@@ -48,18 +48,30 @@ test('참여는 중복되지 않고 마감 후에는 참여·취소가 차단된
   assert.throws(() => f.engine.leave(GUILD, user, eid), /마감/);
 });
 
-test('추첨 직전 최신 역할로 자격을 다시 확인한다', async t => {
+test('추첨은 참여 기록을 사용하고 새 참여와 수령은 현재 역할을 확인한다', async t => {
   const f = fixture(t), user = actor(4), eid = await f.event({ participants: [user] });
   f.engine.configure(GUILD, OWNER, 'blocked_roles', [BLOCK_ROLE]);
-  f.add({ ...user, roles: [BLOCK_ROLE] });
+  const blocked = { ...user, roles: [BLOCK_ROLE] };
+  f.add(blocked);
+  assert.throws(() => f.engine.join(GUILD, actor(5, [BLOCK_ROLE]), eid), /참여 조건을 충족하지 못/);
+  const lookups = [];
+  f.transport.member = async (...args) => { lookups.push(args); throw new Error('Discord member lookup unavailable'); };
+
   f.advance(60_001); await f.engine.tick();
-  assert.equal(f.claims(eid).length, 0);
-  assert.equal(f.store.event(eid).status, 'COMPLETED');
+
+  const [claim] = f.claims(eid);
+  assert.deepEqual(lookups, []);
+  assert.equal(claim.user_id, user.userId);
+  assert.equal(claim.status, 'CLAIMABLE');
+  await assert.rejects(f.engine.startClaim(GUILD, blocked, claim.id), /현재 참여 자격/);
+  assert.equal(f.transport.sends, 0);
 });
 
 test('다수 당첨 중 미수령 자리만 리롤하고 이 이벤트의 과거 당첨자는 재당첨되지 않는다', async t => {
   const f = fixture(t), users = [actor(4), actor(5), actor(6)];
   const eid = await f.event({ winners: 2, participants: users });
+  let lookups = 0;
+  f.transport.member = async () => { lookups++; throw new Error('Discord member lookup unavailable'); };
   f.advance(60_001); await f.engine.tick();
   const initial = f.claims(eid);
   assert.equal(initial.length, 2);
@@ -75,7 +87,8 @@ test('다수 당첨 중 미수령 자리만 리롤하고 이 이벤트의 과거
   assert.ok(!initial.some(c => c.user_id === replacement.user_id));
   assert.equal(f.store.claim(first.id).status, 'DELIVERED');
   assert.equal(f.store.claim(second.id).status, 'EXPIRED');
-  await assert.rejects(f.engine.startClaim(GUILD, f.members.get(second.user_id), second.id), /시간이 지났/);
+  assert.equal(lookups, 0);
+  await assert.rejects(f.engine.startClaim(GUILD, f.members.get(second.user_id), second.id), /당첨은 종료됐어요/);
 });
 
 test('이벤트 1과 2의 당첨 이력은 독립적이며 각각 리롤되면 해당 이벤트에서만 재당첨 제외', async t => {
@@ -183,7 +196,7 @@ test('전송 직후 응답 유실은 무조건 재전송하지 않고 기존 DM�
   await f.engine.startClaim(GUILD, user, c.id);
   assert.equal(f.store.claim(c.id).status, 'DELIVERY_UNKNOWN');
   await assert.rejects(f.engine.retry(GUILD, user, c.id), /확실히/);
-  await assert.rejects(f.engine.reroll(GUILD, MANAGER, c.id), /리롤할 수 없는/);
+  await assert.rejects(f.engine.reroll(GUILD, MANAGER, c.id), /재추첨할 수 없는/);
   await f.engine.reconcile(GUILD, MANAGER, c.id);
   assert.equal(f.transport.sends, 1);
   assert.equal(f.store.claim(c.id).status, 'DELIVERED');

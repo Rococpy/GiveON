@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture,content,interaction,GUILD,OTHER_GUILD,HOST,MANAGER,OWNER } from './helpers.js';
 import { handler } from '../src/interactions.js';
-import { DEFAULT_TIME_LIMITS } from '../src/time-limits.js';
+import { DEFAULT_TIME_LIMITS,parseTimeInput } from '../src/time-limits.js';
 
 const custom={duration_min:10,duration_max:120,claim_min:5,claim_max:30};
 const options={title:'시간 검사',description:'이벤트 설명',durationMinutes:60,claimMinutes:15,winners:1};
@@ -60,10 +60,24 @@ test('설정의 시간 범위 팝업은 READY 관리자만 열고 역할 해제�
 
 test('직접·템플릿 신청 팝업은 최신 범위를 안내하고 새 기본값은 허용 범위 안으로 맞춘다',async t=>{
   const f=fixture(t),handle=handler(f.engine,f.transport);f.engine.setTimeLimits(GUILD,MANAGER,{duration_min:120,duration_max:200,claim_min:2,claim_max:10});
-  const choose=interaction(HOST,'ui:create');await handle(choose);assert.match(choose.replies[0].content,/진행 시간 \/ 수령 시간\n2시간~3시간 20분 \/ 2분~10분/);
+  const choose=interaction(HOST,'ui:create');await handle(choose);assert.match(choose.replies[0].content,/직접 설정/);assert.doesNotMatch(choose.replies[0].content,/2시간~3시간 20분/);
   const tid=f.engine.createTemplate(GUILD,MANAGER,'사전 안내','문구');f.engine.updateTemplate(GUILD,MANAGER,tid,{enabled:true});
   for(const open of [interaction(HOST,'flow:custom:new'),interaction(HOST,'flow:template:new',{values:[tid]},'select')]) {
     await handle(open);const form=textFields(open.modal);assert.equal(form.duration.value,'120');assert.equal(form.claim.value,'10');assert.match(form.duration.description,/2시간~3시간 20분/);assert.match(form.claim.description,/2분~10분/);
   }
   const forged=interaction(HOST,'form:templatecreate:'+tid,{title:'위조',duration:'60',claim:'10',winners:'1'},'modal');await handle(forged);assert.match(forged.replies[0].content,/2시간~3시간 20분/);assert.equal(f.store.get('SELECT count(*) n FROM events').n,0);
+});
+
+test('신청·수정은 정수 분과 m/h/d를 같은 단위로 저장하고 잘못된 단위를 거부한다',async t=>{
+  for(const [input,minutes] of [['30',30],['30m',30],[' 24H ',1440],['7d',10080]])assert.equal(parseTimeInput(input),minutes);
+  for(const input of ['', '0.5h','1h30m','1w','-5','+2h','9007199254740991d'])assert.ok(Number.isNaN(parseTimeInput(input)),input);
+  const f=fixture(t),handle=handler(f.engine,f.transport);
+  const custom=interaction(HOST,'form:create',{description:'공개 설명',duration:'24h',claim:'30m',winners:'2'},'modal');await handle(custom);
+  const eid=f.store.get('SELECT id FROM events WHERE owner_id=?',HOST.userId).id;
+  const elapsed=()=>{const {duration_ms,claim_ms}=f.store.event(eid);return [duration_ms,claim_ms];};
+  assert.deepEqual(elapsed(),[86_400_000,1_800_000]);assert.equal(f.store.get('SELECT count(*) n FROM prizes WHERE event_id=?',eid).n,2);
+  const change=async (duration,claim)=>{const i=interaction(HOST,`form:details:${eid}`,{description:'공개 설명',duration,claim,winners:'2'},'modal');await handle(i);return i.replies[0].content;};
+  await change('7d','60');assert.deepEqual(elapsed(),[604_800_000,3_600_000]);
+  assert.match(await change('31d','1h'),/진행 시간은/);assert.match(await change('7d','8d'),/수령 시간은/);
+  assert.deepEqual(elapsed(),[604_800_000,3_600_000]);
 });

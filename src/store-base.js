@@ -6,6 +6,31 @@ export class StoreBase {
   }
   event(id) {return this.get('SELECT * FROM events WHERE id=?',id);}
   claim(id) {return this.get('SELECT * FROM claims WHERE id=?',id);}
+  winnerList(eventId) {return this.get('SELECT * FROM jobs WHERE id=?',`winnerList:${eventId}`);}
+  // One send job owns the batch. Member rows survive restarts but never send independently.
+  queueWinnerPings(claimIds, now) {
+    // Reserve space for both mentions, per-slot reasons and the deadline within 2,000 characters.
+    const batchSize = 20;
+    for (let offset = 0; offset < claimIds.length; offset += batchSize) {
+      const [first, ...others] = claimIds.slice(offset, offset + batchSize);
+      this.queue('winnerPing', first, now);
+      for (const member of others) {
+        this.run(`INSERT INTO jobs(id,kind,ref_id,status,created_at)
+          VALUES (?,'winnerPing',?,'GROUPED',?)`, `winnerPing:${first}:${member}`, member, now);
+      }
+    }
+  }
+  deliveryNotice(id) {
+    return this.get("SELECT * FROM jobs WHERE kind='deliveryIssue' AND ref_id=? ORDER BY created_at DESC,id DESC LIMIT 1",id);
+  }
+  deliveryErrors(id) {
+    return this.get("SELECT COUNT(*) AS total,MAX(id) AS latest FROM audit WHERE claim_id=? AND action LIKE 'DM:%'",id);
+  }
+  winnerPingClaims(first) {
+    return this.all(`SELECT c.id,c.slot,c.user_id,c.status,c.claim_deadline,c.submit_deadline FROM jobs j
+      JOIN claims c ON c.id=j.ref_id WHERE j.kind='winnerPing'
+      AND (j.id=? OR j.id LIKE ?) ORDER BY c.slot`, `winnerPing:${first}`, `winnerPing:${first}:%`);
+  }
   audit(eventId,claimId,action,actorId,now) {this.run('INSERT INTO audit(event_id,claim_id,action,actor_id,created_at) VALUES (?,?,?,?,?)',eventId,claimId,action,actorId,now);}
   queue(kind,refId,now,suffix='') {this.run('INSERT OR IGNORE INTO jobs(id,kind,ref_id,created_at) VALUES (?,?,?,?)',`${kind}:${refId}${suffix}`,kind,refId,now);}
   acquireLease(token,now) {

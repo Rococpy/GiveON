@@ -44,7 +44,7 @@ test('심사·상세는 상품명 공개 범위를 지키면서 긴 조건과 �
 test('처리된 심사는 상태 색상과 완료 표시를 쓰고 빈 인증·승인 버튼을 다시 표시하지 않는다',async t=>{
   const f=fixture(t),eid=await f.event({start:false}),transport=new DiscordTransport({},f.store,f.encryption);
   const body=transport.applicationView({...f.store.event(eid),status:'CANCELLED'}),data=body.embeds[0].toJSON();
-  assert.equal(data.color,messageColors.error);assert.match(data.title,/취소됨/);assert.equal(data.fields.some(f=>f.name==='인증 안내'),false);
+  assert.equal(data.color,messageColors.ended);assert.equal(data.title,f.store.event(eid).title);assert.match(data.description,/심사.*취소/);assert.equal(data.fields.some(f=>f.name==='인증 안내'),false);
   assert.deepEqual(body.components[0].toJSON().components.map(c=>c.custom_id),[`ui:manageevent:${eid}`]);
   assert.equal(transport.publicEvent({...f.store.event(eid),status:'COMPLETED'}).components.at(-1).toJSON().accent_color,messageColors.ended);
 });
@@ -58,4 +58,23 @@ test('참여·수령·인증 기한은 같은 시각의 날짜·초 포함 시�
   await f.engine.startClaim(GUILD,user,claim.id);const submitting=f.store.claim(claim.id),context={guildId:GUILD,actor:user,cid:claim.id};
   check(claimView(f.engine,GUILD,user,claim.id).content,submitting.submit_deadline);check(new ProofFlow(f.engine).winnerView(context).content,submitting.submit_deadline);
   assert.equal(f.store.claim(claim.id).submit_deadline,submitting.submit_deadline);
+});
+
+test('긴 사용자 안내는 공개 카드에서 줄이고 승인 채널과 기존 상세 경로에 원문을 보존한다',async t=>{
+  const f=fixture(t),eid=await f.event({winners:6,start:false});
+  const description='가'.repeat(1023)+'😀'+'설'.repeat(770)+' 원문 끝';
+  const roles=Array.from({length:20},(_,i)=>String(1000000000000000000000n+BigInt(i)));
+  for(let slot=1;slot<=6;slot++)f.engine.setProductInfo(GUILD,HOST,eid,slot,'상'.repeat(100),false);
+  const event={...f.store.event(eid),description,title:'원문 확인',proof_required:1,proof_instructions:'인'.repeat(1000),allow_roles:JSON.stringify(roles),deny_roles:JSON.stringify(roles),status:'STARTING'};
+  const transport=new DiscordTransport({},f.store,f.encryption);
+  const review=transport.applicationView(event).embeds[0].toJSON();
+  const original=review.fields.filter(f=>f.name.startsWith('이벤트 설명')).map(f=>f.value);
+  assert.equal(original.join(''),description);assert.ok(original.every(v=>v.length<=1024));
+  assert.match(review.description,/심사.*승인 완료/);assert.match(review.description,/진행.*게시 대기/);
+  assert.equal(review.footer.text,`job:application:${eid}`);
+  const running={...event,status:'RUNNING',ends_at:f.now()+60000};
+  const card=transport.publicEvent(running,roles).components.at(-1).toJSON().components;
+  assert.ok(card.flatMap(c=>c.components||[]).some(c=>c.custom_id===`ui:event:${eid}:0`));
+  assert.ok(card.findIndex(c=>c.content?.startsWith('### 상품'))<card.findIndex(c=>c.content?.includes('당첨 예정 인원')));
+  assert.ok(transport.eventEmbed(running).toJSON().description.includes(description));
 });

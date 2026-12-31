@@ -10,7 +10,7 @@ const loadFont=()=>font||(font=JSON.parse(readFileSync(new URL('../assets/stats-
 function loadSharp(){if(!sharp){sharp=require('sharp');sharp.cache({memory:8,files:0,items:8});sharp.concurrency(1);}return sharp;}
 export const xml=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
 const integer=value=>{const n=Number(value);if(!Number.isSafeInteger(n)||n<0)throw Error('INVALID_STATS_VALUE');return n;};
-export const normalizeStats=value=>({winners:integer(value.winners),participants:integer(value.participants),durationMs:integer(value.durationMs),claimMs:integer(value.claimMs)});
+export const normalizeStats=value=>({winners:integer(value.winners),...(value.registeredProducts===undefined?{participants:integer(value.participants)}:{registeredProducts:integer(value.registeredProducts)}),durationMs:integer(value.durationMs),claimMs:integer(value.claimMs)});
 export function statsDesign(overrides={}){
   if(Object.keys(overrides).some(key=>!Object.hasOwn(STATS_DESIGN,key)))throw Error('UNKNOWN_STATS_DESIGN_OPTION');
   const d={...STATS_DESIGN,...overrides};
@@ -28,7 +28,8 @@ export function statsFields(value,design=STATS_DESIGN){
   const s=normalizeStats(value),ko=design.locale==='ko-KR',unit=ko?'명':' people';
   return [
     {label:ko?'당첨 예정 인원':'Winner slots',parts:[{number:count(s.winners,design),unit}]},
-    {label:ko?'참여 인원':'Participants',parts:[{number:count(s.participants,design),unit}]},
+    s.registeredProducts===undefined?{label:ko?'참여 인원':'Participants',parts:[{number:count(s.participants,design),unit}]}:
+      {label:ko?'등록 상품':'Registered prizes',parts:[{number:count(s.registeredProducts,design),unit:ko?'개':' prizes'}]},
     {label:ko?'진행 시간':'Duration',parts:duration(s.durationMs,design)},
     {label:ko?'수령 제한':'Claim limit',parts:duration(s.claimMs,design)},
   ];

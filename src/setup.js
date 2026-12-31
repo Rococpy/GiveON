@@ -9,6 +9,8 @@ const CHANNELS = { panel_channel:'신청 안내를 게시할 채널',event_chann
 const check = (ok,message) => { if (!ok) throw new UserError(message); };
 const summary = ids => ids.length ? ids.slice(0,5).map(id=>`<@&${id}>`).join(' ')+(ids.length>5?` 외 ${ids.length-5}개`:'') : '없음';
 
+import { stageTitle } from './presentation.js';
+
 export class SetupFlow {
   constructor(engine,transport) { Object.assign(this,{engine,transport,store:engine.store});this.publishing=new Set(); }
   configuration(gid) { return JSON.stringify(this.store.guild(gid)); }
@@ -43,15 +45,15 @@ export class SetupFlow {
     const s=this.session(gid,actor,token),data=s.data;
     check(['channels','roles'].includes(step),'유효하지 않은 초기설정 팝업이에요.');
     check(step!=='roles'||['roles','review'].includes(s.step),'먼저 채널 설정을 완료해주세요.');
-    const modal=new ModalBuilder().setCustomId(`form:setup${step}:${token}`).setTitle(step==='channels'?'1/3 · GiveON 채널 설정':'2/3 · GiveON 역할 설정');
+    const modal=new ModalBuilder().setCustomId(`form:setup${step}:${token}`).setTitle(step==='channels'?stageTitle(1,3,'채널 설정'):stageTitle(2,3,'역할 설정'));
     if(step==='channels') {
-      modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('완료 전에는 신청 안내를 게시하지 않습니다.\n신청 안내와 이벤트 채널은 같아도 됩니다. 검수 채널은 별도로 선택하세요.'));
+      modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('검수 채널은 공개 채널과 구분해서 선택하세요. 신청 안내는 최종 확인 뒤 게시해요.'));
       for(const [key,label] of Object.entries(CHANNELS)) {
         const menu=new ChannelSelectMenuBuilder().setCustomId(key).setPlaceholder('채널 선택').setChannelTypes(...MESSAGE_CHANNEL_TYPES).setMinValues(1).setMaxValues(1).setRequired(true);
         if(data[key])menu.setDefaultChannels(data[key]);modal.addLabelComponents(new LabelBuilder().setLabel(label).setChannelSelectMenuComponent(menu));
       }
     } else {
-      modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('필요한 역할만 선택하고 제출하세요. 모두 비워둬도 됩니다.\n조건 후보 역할은 신청자가 참여·차단 조건에서 고를 수 있는 목록입니다.'));
+      modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('필요한 역할만 선택하세요. 조건 후보는 신청자가 참여·차단 조건에서 고를 수 있어요.'));
       for(const [key,label] of Object.entries(ROLES))if(key!=='manager_roles'||this.engine.serverAdmin(gid,actor)) {
         const menu=new RoleSelectMenuBuilder().setCustomId(key).setMinValues(0).setMaxValues(20).setRequired(false);
         if(data[key].length)menu.setDefaultRoles(data[key]);modal.addLabelComponents(new LabelBuilder().setLabel(label).setRoleSelectMenuComponent(menu));
@@ -63,12 +65,12 @@ export class SetupFlow {
     const s=this.session(gid,actor,token),data=s.data,nav=[];
     let text;
     if(s.step==='review') {
-      text=`**3/3 · 초기설정 — 최종 확인**\n${Object.entries(CHANNELS).map(([key,label])=>`${label}: <#${data[key]}>`).join('\n')}\n\n${Object.entries(ROLES).map(([key,label])=>`${label}: ${summary(data[key])}`).join('\n')}\n\n**완료·게시**를 누르면 설정을 저장하고 선택한 채널에 신청 안내를 게시합니다.`;
+      text=`**${stageTitle(3,3,'최종 확인')}**\n${Object.entries(CHANNELS).map(([key,label])=>`${label}: <#${data[key]}>`).join('\n')}\n\n${Object.entries(ROLES).map(([key,label])=>`${label}: ${summary(data[key])}`).join('\n')}\n\n**완료·게시**를 누르면 설정을 저장하고 선택한 채널에 신청 안내를 게시해요.`;
       nav.push(btn(`setup:finish:${token}`,'완료·게시',ButtonStyle.Success));
     } else {
       text=s.step==='roles'?'**채널 선택 완료**\n다음 버튼을 눌러 역할 설정 팝업을 여세요. 아직 신청 안내는 게시하지 않았습니다.':'**초기설정**\n채널 설정 팝업에서 다시 선택해주세요.';
     }
-    if(s.step!=='channels')nav.push(btn(`setup:open:${token}:roles`,s.step==='review'?'역할 수정':'다음 · 역할 설정',ButtonStyle.Primary));
+    if(s.step!=='channels')nav.push(btn(`setup:open:${token}:roles`,s.step==='review'?'역할 수정':'다음 · 역할 설정',s.step==='review'?ButtonStyle.Secondary:ButtonStyle.Primary));
     nav.push(btn(`setup:open:${token}:channels`,'채널 수정',ButtonStyle.Secondary),btn(`setup:cancel:${token}`,'취소',ButtonStyle.Secondary));
     return payload((notice?notice+'\n\n':'')+text,[row(...nav)]);
   }

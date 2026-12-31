@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, TextDisplayBuilder, FileUploadBuilder, StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, escapeMarkdown,ContainerBuilder,SeparatorBuilder,MessageFlags } from 'discord.js';
 import { MESSAGE_CHANNEL_TYPES } from './channel-types.js';
-import { statuses, deadline } from './discord-transport.js';
-import { DEFAULT_TIME_LIMITS,timeLimitsText,timeRangeText } from './time-limits.js';
+import { deadline } from './discord-transport.js';
+import { DEFAULT_TIME_LIMITS,eventTimesText,timeLimitsText,timeRangeText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
-import { productNameLabel } from './delivery.js';
+import { productNameLabel,dmSettingsHint } from './delivery.js';
 import { PARTICIPANTS_PER_PAGE } from './engine.js';
-import { eventColor } from './message-format.js';
+import { eventColor,MAX_EXTRA_DESCRIPTION,MAX_REVIEW_NOTE,reviewNoteText } from './message-format.js';
+
+import { stageTitle,statusLabel } from './presentation.js';
 
 export const btn = (id,label,style=ButtonStyle.Primary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 export const row = (...components) => new ActionRowBuilder().addComponents(components);
@@ -23,18 +25,30 @@ const input = (id,label,max=100,paragraph=false,required=true,value,description)
   const item=new LabelBuilder().setLabel(label).setTextInputComponent(field);
   return description?item.setDescription(description):item;
 };
+function applicationTimeFields(event,limits) {
+  const value=(field,min,max,defaultMinutes)=>String(event?event[field]/60000:Math.min(max,Math.max(min,defaultMinutes)));
+  return [
+    input('duration','이벤트 진행 기간',12,false,true,value('duration_ms',limits.duration_min,limits.duration_max,60),`참여를 받는 기간 · 30m, 24h, 7d 또는 분 단위 숫자 · 허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),
+    input('claim','당첨 후 수령 제한',12,false,true,value('claim_ms',limits.claim_min,limits.claim_max,30),`당첨자가 수령을 시작할 수 있는 시간 · 30m, 2h 또는 분 단위 숫자 · 허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),
+    input('winners','당첨 예정 인원',3,false,true,String(event?.winner_count||1),'1~100명. 당첨 예정 인원 1명당 상품 1개를 등록해요.'),
+  ];
+}
 export function createModal(event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
-  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacecreate:${replaceDraftId}`:event?`form:details:${event.id}`:'form:create').setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/4 · 이벤트 기본 정보').addLabelComponents(
-    input('description','상세 설명',1800,true,true,event?.description,replaceDraftId?'제출하면 기존 초안은 취소되고 등록한 상품 내용은 삭제됩니다. 닫으면 기존 초안이 유지됩니다.':'이벤트 제목은 1번 상품명으로 자동으로 만들어져요 (예: 치킨 쿠폰 외 2개).'),
-    input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),
-    input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),
-    input('winners','당첨 인원 / 등록할 상품 수',3,false,true,String(event?.winner_count||1)),
+  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacecreate:${replaceDraftId}`:event?`form:details:${event.id}`:'form:create').setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':stageTitle(1,4,'기본 정보')).addLabelComponents(
+    input('description','공개 이벤트 설명',1800,true,true,event?.description,replaceDraftId?'새 초안을 저장하면 기존 초안과 등록 상품을 삭제해요. 제목은 첫 상품명으로 자동 생성돼요.':'참가자에게 보일 내용을 적어주세요. 제목은 첫 상품명으로 자동 생성돼요.'),
+    ...applicationTimeFields(event,limits),
   );
 }
 export function templateCreateModal(template,event=null,limits=DEFAULT_TIME_LIMITS,replaceDraftId=null) {
-  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacetemplate:${replaceDraftId}:${template.id}`:event?`form:templatedetails:${event.id}`:`form:templatecreate:${template.id}`).setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':'1/3 · 이벤트 기본 정보')
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${replaceDraftId?'제출하면 기존 초안은 취소되고 등록 상품 내용이 삭제됩니다. 닫으면 기존 초안이 유지됩니다.\n\n':''}**${template.name}**\n${template.description}\n\n등록된 참여·차단 역할과 인증 설정이 함께 적용됩니다.\n-# 이벤트 제목은 1번 상품명으로 자동으로 만들어져요 (예: 치킨 쿠폰 외 2개).`))
-    .addLabelComponents(input('duration','진행 시간 (분 단위 입력)',5,false,true,String(event?event.duration_ms/60000:Math.min(limits.duration_max,Math.max(limits.duration_min,60))),`허용 범위: ${timeRangeText(limits.duration_min,limits.duration_max)}`),input('claim','수령 시간 (분 단위 입력)',5,false,true,String(event?event.claim_ms/60000:Math.min(limits.claim_max,Math.max(limits.claim_min,30))),`허용 범위: ${timeRangeText(limits.claim_min,limits.claim_max)}`),input('winners','당첨 인원',3,false,true,String(event?.winner_count||1)));
+  return new ModalBuilder().setCustomId(replaceDraftId?`form:replacetemplate:${replaceDraftId}:${template.id}`:event?`form:templatedetails:${event.id}`:`form:templatecreate:${template.id}`).setTitle(replaceDraftId?'기존 초안 취소 후 새 신청':stageTitle(1,3,'기본 정보'))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${replaceDraftId?'제출하면 기존 초안은 취소되고 등록 상품 내용이 삭제됩니다. 닫으면 기존 초안이 유지됩니다.\n\n':''}**${template.name}**\n${template.description}\n\n등록된 참여·차단 역할과 인증 설정이 적용돼요. 상품 등록에서 추가 설명과 검수 요청을 적을 수 있어요.\n-# 이벤트 제목은 1번 상품명으로 자동으로 만들어져요 (예: 치킨 쿠폰 외 2개).`))
+    .addLabelComponents(...applicationTimeFields(event,limits));
+}
+export function applicationNotesModal(event) {
+  return new ModalBuilder().setCustomId(`form:applicationnotes:${event.id}`).setTitle('추가 설명·검수 요청').addLabelComponents(
+    input('description_extra','공개 추가 설명 (선택)',MAX_EXTRA_DESCRIPTION,true,false,event.description_extra,'이벤트 설명 뒤에 참가자에게 공개돼요.'),
+    input('review_note','검수 요청사항 (선택)',MAX_REVIEW_NOTE,true,false,event.review_note,'주최자와 서버 검수 관리자만 확인할 수 있어요.'),
+  );
 }
 export function timeLimitsModal(limits) {
   return new ModalBuilder().setCustomId('form:timelimits').setTitle('진행·수령 시간 범위 설정')
@@ -110,7 +124,7 @@ export function listView(title,rows,page,prefix,optionPrefix,format) {
   if (page>0) nav.push(btn(`${prefix}:${page-1}`,'이전',ButtonStyle.Secondary));
   if (rows.length>20) nav.push(btn(`${prefix}:${page+1}`,'다음',ButtonStyle.Secondary));
   nav.push(btn('ui:home','닫기',ButtonStyle.Secondary)); components.push(row(...nav));
-  return payload(`**${title} · ${page+1}페이지**\n${shown.length ? '아래 목록에서 선택하세요.' : '표시할 항목이 없어요.'}`,components);
+  return payload(`**${title} · ${page+1}페이지**\n${shown.length ? '열어볼 항목을 선택하세요.' : '표시할 항목이 없어요.'}`,components);
 }
 // Names are resolved by the shared reply path (editMentions), which allows the listed users on the edit.
 export function participantsView(event,people) {
@@ -118,20 +132,25 @@ export function participantsView(event,people) {
   const valid=id=>/^\d{15,22}$/.test(id);
   const lines=people.users.map((id,index)=>`${people.page*PARTICIPANTS_PER_PAGE+index+1}. ${valid(id)?`<@${id}>`:'사용자 정보 확인 불가'}`);
   const card=new ContainerBuilder().setAccentColor(eventColor(event.status))
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**`))
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**참가자 목록 · ${safe(event.title)}**\n-# 총 ${people.total}명 · ${people.page+1}/${people.pages}페이지`))
     .addSeparatorComponents(new SeparatorBuilder())
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')||'아직 참가자가 없어요.'))
-    .addSeparatorComponents(new SeparatorBuilder())
-    .addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# 총 ${people.total}명 · ${people.page+1}/${people.pages}페이지`));
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(lines.join('\n')||'아직 참가자가 없어요.'));
   return {flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:[]},components:[card,row(
     btn(`ui:participants:${event.id}:${people.page-1}`,'이전',ButtonStyle.Secondary).setDisabled(people.page===0),
     btn(`ui:participants:${event.id}:${people.page+1}`,'다음',ButtonStyle.Secondary).setDisabled(people.page+1>=people.pages),
     btn(`ui:participants:${event.id}:${people.page}`,'새로고침',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary),
   )]};
 }
-export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=false) {
+export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=false,full=false) {
   if(manage)engine.requireManager(guildId,actor);
   const event=engine.visibleEvent(guildId,actor,eventId), own=event.owner_id===actor.userId,isManager=engine.manager(guildId,actor), manager=manage&&isManager;
+  const pending=!manage&&event.status==='PENDING';
+  if(pending&&!full){
+    return payload(`**관리자 승인 대기 중**\n승인 후 공개 이벤트 채널에 게시돼요.\n\n**${escapeMarkdown(event.title)}**\n당첨 예정 ${event.winner_count}명 · 진행 / 수령 ${eventTimesText(event)}${event.proof_required?'\n수령 전 인증 필요':''}`,[
+      row(btn(`ui:eventdetails:${eventId}`,'상세 보기',ButtonStyle.Primary),btn(`ui:event:${eventId}`,'상태 새로고침',ButtonStyle.Secondary)),
+      row(...(own?[btn(`ui:cancel:${eventId}`,'신청 취소',ButtonStyle.Danger)]:[]),btn('ui:home','닫기',ButtonStyle.Secondary)),
+    ]);
+  }
   const components=[];
   const count=engine.store.get('SELECT count(*) n FROM prizes WHERE event_id=? AND secret IS NOT NULL',eventId).n;
   if (own && event.status==='DRAFT') components.push(row(
@@ -139,36 +158,48 @@ export function eventView(engine,transport,guildId,actor,eventId,page=0,manage=f
     btn(`ui:submit:${eventId}`,'승인 요청',ButtonStyle.Success),
   ));
   if (event.status==='DRAFT' && (own||manager)) components.push(row(btn(`ui:conditions:${eventId}`,'참여 역할 조건')));
-  if (manager && event.status==='PENDING') components.push(row(btn(`eapprove:${eventId}`,'승인·시작',ButtonStyle.Success),btn(`ereject:${eventId}`,'신청 거절',ButtonStyle.Danger)));
+  if (manager && event.status==='PENDING') components.push(row(btn(`eapprove:${eventId}`,'승인·시작',ButtonStyle.Success),btn(`ereject:${eventId}`,'신청 반려',ButtonStyle.Danger)));
   const management=[];
-  if(!manage&&event.status==='PENDING')management.push(btn(`ui:event:${eventId}`,'상태 새로고침',ButtonStyle.Secondary));
+  if(pending)management.push(btn(`ui:event:${eventId}`,'승인 대기로',ButtonStyle.Secondary));
   if (manager) management.push(btn(`ui:eventclaims:${eventId}:0`,'당첨 관리'));
-  if ((own||manager) && !event.public_message_id && ['DRAFT','PENDING','REJECTED'].includes(event.status)) management.push(btn(`ui:cancel:${eventId}`,'이벤트 취소',ButtonStyle.Danger));
+  if ((own||manager) && !event.public_message_id && ['DRAFT','PENDING','REJECTED'].includes(event.status)) management.push(btn(`ui:cancel:${eventId}`,'신청 취소',ButtonStyle.Danger));
   if (management.length) components.push(row(...management));
   const embed=transport.eventEmbed(event,{revealPrivate:own||isManager});
   components.push(row(btn(`ui:${manage?'manageproducts':'products'}:${eventId}:0`,'상품 목록',ButtonStyle.Secondary),...(event.public_message_id?[btn(`ui:participants:${eventId}:0`,'참가자 목록',ButtonStyle.Secondary)]:[]),btn('ui:home','닫기',ButtonStyle.Secondary)));
-  return payload(`${!manage&&event.status==='PENDING'?'**관리자 승인 대기 중**\n관리자의 승인을 기다리고 있어요.':''}${event.status==='DRAFT'&&(own||manager)?`\n상품 등록 ${count}/${event.winner_count}건`:''}${event.rejection_reason ? `\n거절 사유: ${event.rejection_reason}` : ''}`.trim(),components,[embed]);
+  const summary=`${pending?'**관리자 승인 대기 중**\n승인 후 공개 이벤트 채널에 게시돼요.':''}${event.status==='DRAFT'&&(own||manager)?`\n상품 등록 ${count}/${event.winner_count}건`:''}${event.rejection_reason?`\n반려 사유: ${event.rejection_reason}`:''}`.trim();
+  const note=own||manager?reviewNoteText(event):'';
+  return payload([summary,note].filter(Boolean).join('\n\n'),components,[embed]);
 }
 export function claimView(engine,guildId,actor,claimId,managerView=false) {
   const {claim,event}=engine.claim(claimId,guildId);
-  let description=`## ${claim.status==='DELIVERED'&&engine.direct(event.id,claim.slot)?'주최자 연락 안내 완료':statuses[claim.status]}\n**${event.title}**\n\n${claim.slot}번 상품: **${engine.product(event,claim.slot,true).name}**\n당첨 번호: \`${claim.id}\``;
+  const product=engine.product(event,claim.slot,true);
+  let description=`## ${statusLabel(claim.status,product.direct)}\n**${event.title}** · ${claim.slot}번 상품\n${product.name}`;
   const actions=[];
   if (!managerView) {
-    if (claim.status==='CLAIMABLE') { description+=`\n수령 기한: ${deadline(claim.claim_deadline)}`; actions.push(btn(`claim:${claimId}`,'수령',ButtonStyle.Success)); }
+    if (claim.status==='CLAIMABLE') {
+      description+=`\n수령 기한: ${deadline(claim.claim_deadline)}`;
+      if(claim.claim_deadline>engine.now())actions.push(btn(`claim:${claimId}`,'상품 수령하기',ButtonStyle.Success));
+    }
     if (claim.status==='SUBMITTING') {
       description+=`\n제출 기한: ${deadline(claim.submit_deadline)}\n인증 안내: ${event.proof_instructions}`;
       if (claim.feedback) description+=`\n보완 요청: ${engine.vault.open(claim.feedback,`feedback:${claimId}`).text}`;
       actions.push(btn(`ui:proofupload:${claimId}`,'인증 자료 제출',ButtonStyle.Success));
     }
-    if (claim.status==='DELIVERY_FAILED') { description+='\nDM을 허용한 뒤 다시 시도해주세요.'; actions.push(btn(`ui:retry:${claimId}`,'상품 전달 다시 시도')); }
+    if (claim.status==='DELIVERY_FAILED') {
+      const hint=dmSettingsHint(claim.last_error);
+      description+=hint
+        ? `\n\n${hint}\n‘이 서버의 다른 멤버가 보내는 DM 허용하기’를 켜고 **완료**를 누른 뒤 아래 **상품 전달 다시 시도**를 눌러주세요.`
+        : '\n잠시 후 상품 전달을 다시 시도해주세요.';
+      actions.push(btn(`ui:retry:${claimId}`,'상품 전달 다시 시도'));
+    }
     if (claim.status==='DELIVERY_UNKNOWN') description+='\n관리자에게 지급 확인을 요청해주세요.';
   } else {
     description+=`\n당첨자: <@${claim.user_id}>`;
     if (claim.status==='REVIEW'&&event.owner_id===actor.userId) actions.push(btn(`pview:${claimId}`,'인증 검수'));
     if (claim.status==='DELIVERY_UNKNOWN') actions.push(btn(`ui:reconcile:${claimId}`,'DM 누락 확인'));
-    if (['ANNOUNCING','CLAIMABLE','SUBMITTING','REVIEW'].includes(claim.status)) actions.push(btn(`ui:reroll:${claimId}`,'이 자리 리롤',ButtonStyle.Danger));
+    if (['ANNOUNCING','CLAIMABLE','SUBMITTING','REVIEW'].includes(claim.status)) actions.push(btn(`ui:reroll:${claimId}`,'이 상품 재추첨',ButtonStyle.Danger));
   }
-  return payload(description,[row(...actions,btn('ui:home','닫기',ButtonStyle.Secondary))]);
+  return payload(description+`\n-# 당첨 번호: ${claim.id}`,[row(...actions,btn('ui:home','닫기',ButtonStyle.Secondary))]);
 }
 
 export function productsView(engine,guildId,actor,eventId,page=0,manage=false){
@@ -177,5 +208,5 @@ export function productsView(engine,guildId,actor,eventId,page=0,manage=false){
   if(data.page>0)nav.push(btn(`ui:${prefix}:${eventId}:${data.page-1}`,'이전',ButtonStyle.Secondary));
   if(data.page+1<data.pages)nav.push(btn(`ui:${prefix}:${eventId}:${data.page+1}`,'다음',ButtonStyle.Secondary));
   nav.push(btn(`ui:${manage?'manageevent':'event'}:${eventId}`,'이벤트로',ButtonStyle.Secondary));
-  return payload(`**${data.event.title} · 상품 목록 (${data.page+1}/${data.pages})**\n`+data.products.map(p=>`${p.slot}번 상품: **${productNameLabel(p,data.revealPrivate)}**\n${p.direct?'실물·직접 전달':'디지털 자동 전달'}${p.publicName?'':p.revealAfterDelivery?' · 수령 후 상품명 공개':' · 상품명 비공개'}`).join('\n\n'),[row(...nav),back()]);
+  return payload(`**${data.event.title} · 상품 목록 (${data.page+1}/${data.pages})**\n`+data.products.map(p=>`${p.slot}번 상품: **${productNameLabel(p,data.revealPrivate)}**\n${p.direct?'실물·직접 전달':'디지털 자동 전달'}${p.publicName?'':p.revealAfterDelivery?' · 수령 완료 후 공개':' · 상품명 비공개'}`).join('\n\n'),[row(...nav),back()]);
 }

@@ -20,7 +20,7 @@ source = Path(args.font)
 font = TTFont(source)
 extra = args.extra_text + (Path(args.extra_file).read_text(encoding='utf-8') if args.extra_file else '')
 characters = sorted(set(''.join(chr(n) for n in range(32, 127)) +
-    '당첨예정인원참여진행시간수령제한명일분초' + extra.replace('\n', '').replace('\r', '')))
+    '당첨예정인원참여진행시간수령제한명일분초등록상품개' + extra.replace('\n', '').replace('\r', '')))
 cmap = font.getBestCmap()
 weights = {}
 for weight in (400, 600):

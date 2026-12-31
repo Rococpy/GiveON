@@ -1,22 +1,25 @@
-import { isMessageChannel } from './channel-types.js';
 import { ButtonStyle, MessageFlags, PermissionFlagsBits,StringSelectMenuBuilder,ContainerBuilder,TextDisplayBuilder } from 'discord.js';
+import { isMessageChannel } from './channel-types.js';
 import { UserError } from './engine.js';
 import { readContent } from './media.js';
-import { btn, row, back, payload, createModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
+import { btn, row, back, payload, createModal, applicationNotesModal, contentModal, reasonModal, proofSettingsModal, roleMenu, channelMenu, listView, eventView, participantsView, claimView,templateCreateModal,templateMetaModal,templateProofModal,productModal,productsView,timeLimitsModal,applicationLimitsModal,roleSelectionVersion } from './ui.js';
 import { timeLimitsText } from './time-limits.js';
 import { applicationLimitsText } from './application-limits.js';
-import { statuses,confirmPublicNotice } from './discord-transport.js';
+import { confirmPublicNotice } from './discord-transport.js';
 import { editMentions } from './message-format.js';
 import { DraftFlow } from './drafts.js';
 import { SetupFlow } from './setup.js';
 import { ProofFlow } from './proof-flow.js';
 import { ModerationFlow } from './moderation.js';
 import { commandAction } from './commands.js';
+import { statuses,statusLabel,messageColors } from './presentation.js';
 
 const requireThat = (condition,message) => { if (!condition) throw new UserError(message); };
 const ROLES = { manager_roles:'관리 역할',condition_roles:'조건에 사용할 역할 목록',blocked_roles:'공통 참여 금지 역할',mention_roles:'이벤트 알림 역할' };
 const staleRolesNotice='현재 역할 목록을 다시 불러왔어요. 선택을 확인한 뒤 다시 비워주세요.';
 const withRoleNotice=view=>({...view,content:staleRolesNotice+'\n\n'+view.content});
+import { parseTimeInput } from './time-limits.js';
+
 const parseInteger = value => /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
 const pageNumber = value => { const n=parseInteger(value || '0'); requireThat(Number.isSafeInteger(n)&&n>=0&&n<=50000,'페이지 번호가 잘못되었어요.'); return n; };
 // Discord sends the clicking member's roles and permissions with every guild interaction.
@@ -36,15 +39,20 @@ export function handler(engine,transport) {
   const setup=new SetupFlow(engine,transport);
   const proof=new ProofFlow(engine),moderation=new ModerationFlow(engine,transport);
   const v2Replies=new WeakSet();
-  const respond=(i,value) => {
+  const respond=async(i,{withoutImage,...value}) => {
     const nativeCard=Boolean(Number(value.flags||0)&MessageFlags.IsComponentsV2);
     if(nativeCard||v2Replies.has(i)){
       v2Replies.add(i);
-      const components=nativeCard?value.components:[new ContainerBuilder().setAccentColor(0xed4245).addTextDisplayComponents(new TextDisplayBuilder().setContent(value.content||'현재 상태를 다시 확인해주세요.')),...(value.components||[])];
+      const components=nativeCard?value.components:[new ContainerBuilder().setAccentColor(messageColors.error).addTextDisplayComponents(new TextDisplayBuilder().setContent(value.content||'현재 상태를 다시 확인해주세요.')),...(value.components||[])];
       // A V2 reply cannot return to legacy content, including on pagination errors.
-      return i.editReply({...value,content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:editMentions({components},{exclude:[i.user.id]})});
+      return i.editReply({...(withoutImage||value),...(withoutImage?{files:[]}:{}),content:null,embeds:[],attachments:[],components,flags:MessageFlags.IsComponentsV2,allowedMentions:editMentions({components},{exclude:[i.user.id]})});
     }
-    return i.editReply({content:'',embeds:[],components:[],attachments:[],...value,allowedMentions:editMentions(value,{exclude:[i.user.id]})});
+    const edit=body=>i.editReply({content:'',embeds:[],components:[],attachments:[],...body,allowedMentions:editMentions(body,{exclude:[i.user.id]})});
+    try{return await edit(value);}
+    catch(error){
+      if(!withoutImage||![400,403,413].includes(error.status))throw error;
+      return edit(withoutImage);
+    }
   };
   const draft=(gid,actor,eid) => {
     const event=engine.event(eid,gid);
@@ -56,10 +64,10 @@ export function handler(engine,transport) {
     requireThat(value.claim.user_id===actor.userId,'당첨자 본인만 사용할 수 있어요.');
     return value;
   };
-  const renderEvent=async(i,a,eid,page=0,manage=false) => {
+  const renderEvent=async(i,a,eid,page=0,manage=false,full=false) => {
     if(manage)engine.requireManager(i.guildId,a);
     const e=engine.visibleEvent(i.guildId,a,eid);
-    return respond(i,e.status==='DRAFT'&&e.owner_id===a.userId?await flow.view(i.guildId,a,eid):eventView(engine,transport,i.guildId,a,eid,page,manage));
+    return respond(i,e.status==='DRAFT'&&e.owner_id===a.userId?await flow.view(i.guildId,a,eid):eventView(engine,transport,i.guildId,a,eid,page,manage,full));
   };
   const renderClaim=(i,a,cid,manage=false) => {
     if (manage) engine.requireManager(i.guildId,a); else own(i.guildId,a,cid);
@@ -83,16 +91,17 @@ export function handler(engine,transport) {
       else if (mode==='issues') clauses.push("c.status='DELIVERY_UNKNOWN'");
       else { engine.event(eid,i.guildId); clauses.push('c.event_id=?'); args.push(eid); }
     }
-    const records=store.all(`SELECT c.id,e.title,c.slot,c.status FROM claims c JOIN events e ON c.event_id=e.id WHERE ${clauses.join(' AND ')} ORDER BY c.created_at DESC,c.id DESC LIMIT 21 OFFSET ?`,...args,page*20);
+    const records=store.all(`SELECT c.id,c.event_id,e.title,c.slot,c.status FROM claims c JOIN events e ON c.event_id=e.id WHERE ${clauses.join(' AND ')} ORDER BY c.created_at DESC,c.id DESC LIMIT 21 OFFSET ?`,...args,page*20);
     const prefix=mode==='eventclaims'?`ui:eventclaims:${eid}`:`ui:${mode}`;
-    return respond(i,listView({wins:'내 당첨',reviews:'내 이벤트 인증 검수 대기',issues:'지급 누락 확인',eventclaims:'이벤트 당첨 관리'}[mode],records,page,prefix,`pick:claim:${mode==='wins'?'own':mode==='reviews'?'reviewer':'manager'}`,c=>`${c.slot}번 · ${statuses[c.status]}`));
+    return respond(i,listView({wins:'내 당첨',reviews:'내 이벤트 인증 검수 대기',issues:'지급 누락 확인',eventclaims:'이벤트 당첨 관리'}[mode],records,page,prefix,`pick:claim:${mode==='wins'?'own':mode==='reviews'?'reviewer':'manager'}`,c=>`${c.slot}번 · ${statusLabel(c.status,c.status==='DELIVERED'?engine.direct(c.event_id,c.slot):undefined)}`));
   }
   function adminView(i,a) {
     setup.requireReady(i.guildId,a);
     const settings=store.guild(i.guildId);
-    return respond(i,payload(`**GiveON 관리자**\n공개 채널: ${settings.event_channel?`<#${settings.event_channel}>`:'미설정'}\n이벤트 승인 채널: ${settings.manager_channel?`<#${settings.manager_channel}>`:'미설정'}\n상품 전달 원문과 당첨자 인증 원문은 관리자 화면에 표시되지 않습니다.`,[
-      row(btn('ui:pending:0','승인 대기'),btn('host:list:0','주최 제한'),btn('ui:channels','설정')),
-      row(btn('tpl:list:0','템플릿'),btn('ui:events:0','전체 이벤트'),btn('ui:issues:0','지급 누락 확인')),back(),
+    return respond(i,payload(`**GiveON 관리자**\n공개 채널: ${settings.event_channel?`<#${settings.event_channel}>`:'미설정'}\n이벤트 승인 채널: ${settings.manager_channel?`<#${settings.manager_channel}>`:'미설정'}\n심사·운영 업무를 선택하세요.`,[
+      row(btn('ui:pending:0','승인 대기'),btn('ui:events:0','전체 이벤트',ButtonStyle.Secondary),btn('ui:issues:0','지급 누락 확인',ButtonStyle.Secondary)),
+      row(btn('ui:channels','서버 설정',ButtonStyle.Secondary),btn('tpl:list:0','템플릿',ButtonStyle.Secondary)),
+      row(btn('host:list:0','주최 제한',ButtonStyle.Secondary),btn('ui:home','닫기',ButtonStyle.Secondary)),
     ]));
   }
   function settingsView(i,a,key='condition_roles',notice='',confirmClear=false) {
@@ -101,7 +110,7 @@ export function handler(engine,transport) {
     if(key==='manager_roles')requireThat(engine.serverAdmin(i.guildId,a),'관리 역할은 이 서버의 서버 관리 권한 보유자만 설정할 수 있어요.');
     const s=store.guild(i.guildId);
     const roleHint=key==='condition_roles'?'\n참여 가능·차단 조건에 표시할 후보 목록입니다.':key==='mention_roles'?'\n이벤트가 게시된 뒤 별도 메시지로 멘션할 역할입니다. 모두 비우면(선택을 지운 뒤 **모두 비우기**) 시작 알림을 보내지 않습니다.':'';
-    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n변경할 채널이나 역할을 선택하면 바로 저장됩니다. 채널 선택을 비워도 기존 설정은 유지됩니다.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
+    return respond(i,payload(`**서버 설정**${notice?`\n${notice}`:''}\n공개 채널: ${s.event_channel?`<#${s.event_channel}>`:'미설정'}\n승인 채널: ${s.manager_channel?`<#${s.manager_channel}>`:'미설정'}\n채널과 역할은 선택하면 바로 저장돼요. 채널을 비우면 기존 설정을 유지해요.\n현재 역할 설정: **${ROLES[key]}**${roleHint}\n시간 범위: **${timeLimitsText(engine.timeLimits(i.guildId))}**\n${applicationLimitsText(engine.applicationLimits(i.guildId))}`, [
       channelMenu('event_channel','이벤트 공개 채널',s.event_channel,key),channelMenu('manager_channel','이벤트 승인 채널',s.manager_channel,key),
       row(new StringSelectMenuBuilder().setCustomId('ui:settingskind').setPlaceholder('설정할 역할 종류').addOptions(Object.entries(ROLES).filter(([name])=>name!=='manager_roles'||engine.serverAdmin(i.guildId,a)).map(([name,label])=>({label,value:name,default:name===key})))),
       roleMenu(`ui:roleset:${key}`,ROLES[key],JSON.parse(s[key])),row(btn('ui:timelimits','시간 범위'),btn('ui:applicationlimits','신청 제한'),btn('ui:applicationstorage','보관·용량'),btn('ui:admin','관리자로',ButtonStyle.Secondary),...(confirmClear?[btn(`ui:roleclear:${key}:${roleSelectionVersion(s[key])}`,'모두 비우기',ButtonStyle.Danger)]:[])),
@@ -154,11 +163,13 @@ export function handler(engine,transport) {
     try {
       requireThat(i.inGuild(),'이벤트가 열리는 서버에서 사용해주세요.');
       // 이용 안내는 DB 실행 잠금이나 멤버 조회를 기다리지 않고 즉시 응답합니다.
-      if(button&&i.customId==='ui:help')return await i.reply({...payload('**GiveON 이용 안내**\n이벤트 신청 → 템플릿 선택 또는 직접 설정 → 상품 순서대로 등록 → 최종 확인 → 승인 요청\n승인되면 공개 이벤트의 참여 버튼을 누를 수 있어요.\n당첨 후 수령 버튼을 누르세요. 인증 이벤트는 입력창에 텍스트·이미지를 5분 내 제출하면 됩니다. 보완 요청도 새로 5분입니다.\n내 신청·내 당첨에서 언제든 이어서 진행할 수 있어요.\n지급 성공 후 봇 보관 원문은 삭제되므로 전달받은 DM을 보관해주세요.\n같은 이벤트에서 한 사람은 한 자리만 당첨되고, 다른 이벤트의 당첨은 독립적입니다.',[back()]),flags:MessageFlags.Ephemeral});
+      if(button&&i.customId==='ui:help')return await i.reply({...payload('**GiveON 이용 안내**\n**참여** · 공개 이벤트의 참여 버튼을 누르세요. 한 이벤트에서 한 자리만 당첨될 수 있어요.\n**수령** · 당첨 안내에서 수령을 누르세요. 인증이나 보완 제출이 필요하면 5분 안에 제출하세요. 받은 상품은 DM에 보관하세요.\n**신청** · 상품을 등록하고 승인 요청을 보내세요. 내 신청과 내 당첨에서 이어서 진행할 수 있어요.',[back()]),flags:MessageFlags.Ephemeral});
       engine.guard();
       const parts=(i.customId||'').split(':'),[kind,action,arg,extra]=parts;
+      const claimAction=button&&['claim','claimlist','claimping'].includes(kind);
       const command=chat?commandAction(i):null;
-      const mayOpenModal=(chat&&command==='init')||(button&&((kind==='host'&&['new','edit'].includes(action))||(kind==='setup'&&action==='open')||(kind==='ui'&&['prizeform','proofsettings','timelimits','applicationlimits','applicationstorage'].includes(action))||['claim','ereject'].includes(kind)||(kind==='flow'&&(['details','prize','product','replacecustom'].includes(action)||(action==='custom'&&arg==='new')))||(kind==='tpl'&&['new','meta','proof'].includes(action))))||(select&&kind==='flow'&&(action==='replacetemplate'||(action==='template'&&arg==='new')));
+      const reviewEdit=select&&kind==='flow'&&action==='reviewedit'&&i.values.length===1?i.values[0]:null;
+      const mayOpenModal=['details','notes'].includes(reviewEdit)||(chat&&command==='init')||claimAction||(button&&((kind==='host'&&['new','edit'].includes(action))||(kind==='setup'&&action==='open')||(kind==='ui'&&['prizeform','proofsettings','timelimits','applicationlimits','applicationstorage'].includes(action))||kind==='ereject'||(kind==='flow'&&(['details','prize','product','replacecustom','applicationnotes'].includes(action)||(action==='custom'&&arg==='new')))||(kind==='tpl'&&['new','meta','proof'].includes(action))))||(select&&kind==='flow'&&(action==='replacetemplate'||(action==='template'&&arg==='new')));
       const defer=()=>{
         if(i.message?.flags?.has(MessageFlags.Ephemeral)&&typeof i.deferUpdate==='function'){
           if(i.message.flags.has(MessageFlags.IsComponentsV2))v2Replies.add(i);
@@ -170,6 +181,19 @@ export function handler(engine,transport) {
       if(button)confirmPublicNotice(engine,i.guildId,i.client?.user?.id,i.message);
       a=modal&&kind==='form'&&action==='proof'?{userId:i.user.id,roles:[],isBot:i.user.bot}:(mayOpenModal&&interactionActor(i))||await transport.member(i.guildId,i.user.id);
       requireThat(a,'서버 멤버 정보를 확인하지 못했어요.');
+      let claimId;
+      if (claimAction) {
+        if (kind==='claimping') {
+          const notice=store.get("SELECT message_id,channel_id FROM jobs WHERE id=? AND status='DONE'",`winnerPing:${action}`);
+          requireThat(notice?.message_id&&notice.message_id===i.message?.id&&notice.channel_id===i.channelId,'원래 재추첨 안내에서 상품 수령하기를 눌러주세요.');
+          claimId=store.winnerPingClaims(action).find(member=>member.user_id===a.userId)?.id;
+          requireThat(claimId,'이 안내에 표시된 새 당첨자만 수령할 수 있어요.');
+        } else if (kind==='claimlist') {
+          const notice=store.winnerList(action);
+          requireThat(notice?.message_id&&notice.message_id===i.message?.id&&notice.channel_id===i.channelId,'원래 당첨 안내에서 상품 수령하기를 눌러주세요.');
+          claimId=engine.ownEventClaim(i.guildId,a,action);
+        } else claimId=action;
+      }
       if(command==='reqblock')setup.requireReady(i.guildId,a);
       if(moderation.matches(i)){
         if(mayOpenModal)return await moderation.handle(i,a);
@@ -188,11 +212,12 @@ export function handler(engine,transport) {
           draft(i.guildId,a,arg);
           form=action==='replacecustom'?createModal(null,engine.timeLimits(i.guildId),arg):templateCreateModal(engine.templateForUse(i.values[0],i.guildId),null,engine.timeLimits(i.guildId),arg);
         }
-        if(kind==='flow'&&action==='details'){
+        if(kind==='flow'&&(action==='details'||reviewEdit==='details')){
           const e=draft(i.guildId,a,arg),selected=store.get('SELECT template_id FROM draft_steps WHERE event_id=?',arg);
           form=selected?.template_id?templateCreateModal(engine.template(selected.template_id,i.guildId),e,engine.timeLimits(i.guildId)):createModal(e,engine.timeLimits(i.guildId));
         }
         if(kind==='flow'&&action==='template'&&arg==='new')form=templateCreateModal(engine.templateForUse(i.values[0],i.guildId),null,engine.timeLimits(i.guildId));
+        if(kind==='flow'&&(action==='applicationnotes'||reviewEdit==='notes'))form=applicationNotesModal(draft(i.guildId,a,arg));
         if(kind==='flow'&&action==='product'){const e=draft(i.guildId,a,arg),slot=Number(extra);requireThat(Number.isInteger(slot)&&slot>=1&&slot<=e.winner_count,'상품 번호를 확인해주세요.');form=productModal(e,engine.product(e,slot,true),Boolean(store.get('SELECT secret IS NOT NULL filled FROM prizes WHERE event_id=? AND slot=?',e.id,slot)?.filled));}
         if(kind==='flow'&&action==='prize'){
           const e=draft(i.guildId,a,arg),slot=Number(extra);requireThat(Number.isInteger(slot)&&slot>=1&&slot<=e.winner_count,'상품 자리 번호가 잘못되었어요.');
@@ -210,15 +235,16 @@ export function handler(engine,transport) {
         }
         if (kind==='ui'&&action==='proofsettings') form=proofSettingsModal(draft(i.guildId,a,arg));
         if (kind==='ereject') { engine.requireManager(i.guildId,a);engine.event(action,i.guildId);form=reasonModal(`form:reject:${action}`,'이벤트 신청 거절'); }
-        if (kind==='claim') {
-          const cid=kind==='claim'?action:arg;
+        if (claimAction) {
+          const cid=claimId;
           const value=own(i.guildId,a,cid);
-          if (kind==='claim'&&value.event.proof_required&&value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,cid);
+          engine.requireClaimUnexpired(value.claim);
+          if (value.event.proof_required&&value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,cid);
           const current=store.claim(cid);
           if (current.status==='SUBMITTING') {
             requireThat(current.submit_deadline>engine.now(),'인증 제출 시간이 지났어요.');
             form=contentModal(`form:proof:${cid}:${current.proof_version}`,'인증 자료 제출',null,`${current.slot}번 상품: ${engine.product(value.event,current.slot,true).name}\n${value.event.proof_instructions}`);
-          } else if (kind==='ui') throw new UserError('지금은 인증 자료를 제출할 수 없어요.');
+          }
         }
         if (form) return await i.showModal(form);
       }
@@ -266,12 +292,16 @@ export function handler(engine,transport) {
         if(action==='setuproles')return await respond(i,setup.submitRoles(i.guildId,a,arg,i.fields));
         if (['create','templatecreate','replacecreate','replacetemplate'].includes(action)) {
           const replacing=['replacecreate','replacetemplate'].includes(action),templated=['templatecreate','replacetemplate'].includes(action);
-          const values={...(templated?{templateId:replacing?extra:arg}:{description:i.fields.getTextInputValue('description')}),durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))};
+          const values={...(templated?{templateId:replacing?extra:arg}:{description:i.fields.getTextInputValue('description')}),durationMinutes:parseTimeInput(i.fields.getTextInputValue('duration')),claimMinutes:parseTimeInput(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))};
           const eid=replacing?engine.replaceDraft(i.guildId,a,arg,values):engine.create(i.guildId,a,values);
           return await renderEvent(i,a,eid);
         }
         if(action==='details'||action==='templatedetails'){
-          const e=draft(i.guildId,a,arg);engine.updateDraftDetails(i.guildId,a,arg,{description:action==='details'?i.fields.getTextInputValue('description'):e.description,durationMinutes:parseInteger(i.fields.getTextInputValue('duration')),claimMinutes:parseInteger(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))});
+          const e=draft(i.guildId,a,arg);engine.updateDraftDetails(i.guildId,a,arg,{description:action==='details'?i.fields.getTextInputValue('description'):e.description,durationMinutes:parseTimeInput(i.fields.getTextInputValue('duration')),claimMinutes:parseTimeInput(i.fields.getTextInputValue('claim')),winners:parseInteger(i.fields.getTextInputValue('winners'))});
+          return await renderEvent(i,a,arg);
+        }
+        if(action==='applicationnotes'){
+          engine.updateDraftNotes(i.guildId,a,arg,i.fields.getTextInputValue('description_extra'),i.fields.getTextInputValue('review_note'));
           return await renderEvent(i,a,arg);
         }
         if(action==='product'){const visibility=i.fields.getStringSelectValues('visibility')[0];requireThat(['public','private','after_delivery'].includes(visibility),'상품명 공개 여부를 확인해주세요.');const slot=Number(extra);draft(i.guildId,a,arg);
@@ -297,10 +327,20 @@ export function handler(engine,transport) {
           return await respond(i,await flow.templateView(i.guildId,a,tid));
         }
         if(action==='templateproof'){engine.updateTemplate(i.guildId,a,arg,{proof_instructions:i.fields.getTextInputValue('instructions')});return await respond(i,await flow.templateView(i.guildId,a,arg));}
-        if (action==='reject') {engine.rejectEvent(i.guildId,a,arg,i.fields.getTextInputValue('reason'));return await renderEvent(i,a,arg,0,true);}
+        if (action==='reject') {
+          engine.rejectEvent(i.guildId,a,arg,i.fields.getTextInputValue('reason'));
+          return await respond(i,payload('신청을 반려했어요.'));
+        }
         throw new UserError('지원하지 않는 입력창이에요.');
       }
       if (select) {
+        if(kind==='flow'&&action==='reviewedit'){
+          draft(i.guildId,a,arg);
+          if(reviewEdit==='items')return await respond(i,await flow.view(i.guildId,a,arg,'items',1));
+          if(reviewEdit==='template')return await respond(i,flow.choose(i.guildId,a,arg));
+          if(reviewEdit==='conditions'&&!store.get('SELECT template_id FROM draft_steps WHERE event_id=?',arg)?.template_id)return await conditionView(i,a,arg);
+          throw new UserError('수정할 항목을 다시 선택해주세요.');
+        }
         if(kind==='flow'&&action==='template'){engine.applyTemplate(i.guildId,a,arg,i.values[0]);return await renderEvent(i,a,arg);}
         if(kind==='tpl'&&action==='edit')return await respond(i,await flow.templateView(i.guildId,a,i.values[0]));
         if(kind==='tpl'&&action==='roles'){
@@ -325,11 +365,15 @@ export function handler(engine,transport) {
         }
         throw new UserError('지원하지 않는 선택 메뉴예요.');
       }
-      if (kind==='eapprove') {engine.approveEvent(i.guildId,a,action);return await renderEvent(i,a,action,0,true);}
-      if (kind==='claim') {
-        const value=own(i.guildId,a,action);
-        if (value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,action);
-        return await renderClaim(i,a,action);
+      if (kind==='eapprove') {
+        engine.approveEvent(i.guildId,a,action);
+        return await respond(i,payload('신청을 승인했어요.'));
+      }
+      if (claimAction) {
+        const value=own(i.guildId,a,claimId);
+        engine.requireClaimUnexpired(value.claim);
+        if (value.claim.status==='CLAIMABLE') await engine.startClaim(i.guildId,a,claimId);
+        return await renderClaim(i,a,claimId);
       }
       if (kind==='join') {const joined=engine.join(i.guildId,a,action);return await respond(i,payload(joined?'참여했어요!':'이미 참여했어요.',[back()]));}
       if (kind==='leave') {engine.leave(i.guildId,a,action);return await respond(i,payload('참여를 취소했어요.',[back()]));}
@@ -385,6 +429,7 @@ export function handler(engine,transport) {
       if(action==='products'||action==='manageproducts')return await respond(i,productsView(engine,i.guildId,a,arg,pageNumber(extra),action==='manageproducts'));
       if(action==='manageevent')return await renderEvent(i,a,arg,pageNumber(extra),true);
       if (action==='event') return await renderEvent(i,a,arg,pageNumber(extra));
+      if (action==='eventdetails') return await renderEvent(i,a,arg,0,false,true);
       if (action==='admin') return await adminView(i,a);
       if (action==='channels') return await settingsView(i,a);
       if (action==='rolehome') {
@@ -416,12 +461,12 @@ export function handler(engine,transport) {
       if (action==='reconcile') {await engine.reconcile(i.guildId,a,arg);return await renderClaim(i,a,arg,true);}
       if (action==='cancel') {
         engine.cancellableEvent(i.guildId,a,arg);
-        return await respond(i,payload('이 이벤트를 취소할까요? 미지급 상품·인증 원문은 즉시 삭제하며 봇에서 복구할 수 없습니다.',[row(btn(`ui:cancelok:${arg}`,'이벤트 취소 확인',ButtonStyle.Danger),btn(`ui:event:${arg}`,'돌아가기',ButtonStyle.Secondary))]));
+        return await respond(i,payload('**신청을 취소할까요?**\n취소하면 작성한 신청은 복구할 수 없고, 상품 전달 내용과 인증 자료는 삭제돼요.',[row(btn(`ui:cancelok:${arg}`,'신청 취소 확인',ButtonStyle.Danger),btn(`ui:event:${arg}`,'이전 화면',ButtonStyle.Secondary))]));
       }
       if (action==='cancelok') {engine.cancel(i.guildId,a,arg);return await renderEvent(i,a,arg);}
       if (action==='reroll') {
         engine.requireManager(i.guildId,a);engine.claim(arg,i.guildId);
-        return await respond(i,payload('이 당첨 자리만 리롤할까요? 기존 당첨자는 이 이벤트에서 다시 추첨되지 않아요.',[row(btn(`ui:rerollok:${arg}`,'리롤 확인',ButtonStyle.Danger),btn('ui:admin','관리자 메뉴',ButtonStyle.Secondary))]));
+        return await respond(i,payload('**이 상품을 다시 추첨할까요?**\n기존 당첨자는 이 이벤트의 추첨에서 제외돼요.',[row(btn(`ui:rerollok:${arg}`,'재추첨 확인',ButtonStyle.Danger),btn('ui:admin','관리자 메뉴',ButtonStyle.Secondary))]));
       }
       if (action==='rerollok') {await engine.reroll(i.guildId,a,arg);return await renderClaim(i,a,arg,true);}
       throw new UserError('유효하지 않은 버튼이에요.');

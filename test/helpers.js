@@ -75,7 +75,10 @@ export function fixture(t, suppliedStore, {productionLimits=false}={}) {
     async findNotification(job) { return notifications.get(job.id) || null; },
     async updateEvent() {},
     async updateApplication() {},
-    async updateWinnerDeadline() {},
+    async updateWinnerNotice() {},
+    async updateWinnerList() {},
+    async updatePingDeadline() {},
+    async updateDeliveryIssue() {},
     async retireEvent() {},
   };
   const engine = new Engine(store, encryption, transport, { owners: [OWNER.userId], now: () => clock, rng: () => 0 });

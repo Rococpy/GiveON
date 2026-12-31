@@ -44,7 +44,7 @@ function panelClient() {
 test('공개 안내는 일반 이용 버튼 네 개만 제공하고 관리자 버튼·자동 게시가 없다',t=>{
   const f=setup(t),c=panelClient();new PanelPublisher(c.client,f.store);
   assert.equal(c.sent.length,0);
-  assert.deepEqual(entryPanel(GUILD).components[0].toJSON().components.map(b=>b.label),['이벤트 신청','내 신청','내 당첨','이용 안내']);
+  assert.deepEqual(entryPanel(GUILD).components.flatMap(r=>r.toJSON().components.map(b=>b.label)),['이벤트 신청','내 신청','내 당첨','이용 안내']);
   assert.equal(JSON.stringify(entryPanel(GUILD)).includes('ui:admin'),false);
 });
 
@@ -214,10 +214,10 @@ test('오래된 전체 역할 메뉴나 위조한 선택 값으로 미등록 역
 
 test('후보가 없거나 등록한 역할이 서버에서 삭제되어도 전체 역할로 대체하지 않는다',async t=>{
   const f=setup(t),eid=await f.event({start:false});
-  const empty=request(HOST,`ui:conditions:${eid}`);await f.handle(empty);assert.match(empty.replies[0].content,/등록된 역할 후보가 없/);
+  const empty=request(HOST,`ui:conditions:${eid}`);await f.handle(empty);assert.match(empty.replies[0].content,/고를 수 있는 역할이 없/);
   assert.ok(empty.replies[0].components.every(component=>component.toJSON().components.every(c=>c.type!==3&&c.type!==6)));
   f.engine.configure(GUILD,MANAGER,'condition_roles',[ALLOW_ROLE]);f.transport.roles=async()=>[];
-  const deleted=request(HOST,`ui:conditions:${eid}`);await f.handle(deleted);assert.match(deleted.replies[0].content,/등록된 역할 후보가 없/);
+  const deleted=request(HOST,`ui:conditions:${eid}`);await f.handle(deleted);assert.match(deleted.replies[0].content,/고를 수 있는 역할이 없/);
 });
 
 test('후보 목록에서 뺀 역할을 가진 초안·승인 대기는 재선택이 필요하고 조건 해제로 복구한다',async t=>{
